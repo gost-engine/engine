@@ -9,6 +9,9 @@
  */
 
 #include "gosthash2012.h"
+#include "gost_simd_wipe.h"
+#include "gosthash2012_hw.h"
+#include "gost_cpucap.h"
 #if defined(__x86_64__) || defined(__e2k__)
 # ifdef _MSC_VER
 #  include <intrin.h>
@@ -110,8 +113,8 @@ static INLINE void add512(union uint512_u * RESTRICT x,
 #endif /* __GOST3411_BIG_ENDIAN__ */
 }
 
-static void g(union uint512_u *h, const union uint512_u * RESTRICT N,
-              const union uint512_u * RESTRICT m)
+static void g_tables(union uint512_u *h, const union uint512_u * RESTRICT N,
+                     const union uint512_u * RESTRICT m)
 {
 #ifdef __GOST3411_HAS_SSE2__
     __m128i xmm0, xmm2, xmm4, xmm6; /* XMMR0-quadruple */
@@ -160,6 +163,56 @@ static void g(union uint512_u *h, const union uint512_u * RESTRICT N,
     X((&data), h, (&data));
     X((&data), m, h);
 #endif
+}
+
+/* The table for this CPU, chosen once (see gost_cpucap.h) */
+static const GOSTHASH2012_HW gosthash2012_hw_unset = { 0 };
+static const GOSTHASH2012_HW *gosthash2012_hw_selected = &gosthash2012_hw_unset;
+
+const GOSTHASH2012_HW *gosthash2012_hw(void)
+{
+    const GOSTHASH2012_HW *hw =
+        GOST_LOAD_RELAXED(const GOSTHASH2012_HW *, &gosthash2012_hw_selected);
+
+    /* a reader that sees it before it is set chooses again */
+    if (hw == &gosthash2012_hw_unset) {
+#if defined(GOST_HW_X86_64)
+        hw = gosthash2012_hw_x86_64();
+#else
+        hw = NULL;
+#endif
+        GOST_STORE_RELAXED(const GOSTHASH2012_HW *, &gosthash2012_hw_selected,
+                           hw);
+    }
+    return hw;
+}
+
+static GOST_SIMD_WIPE void g(union uint512_u *h, const union uint512_u * RESTRICT N,
+              const union uint512_u * RESTRICT m)
+{
+    const GOSTHASH2012_HW *hw = gosthash2012_hw();
+
+    if (hw != NULL) {
+        hw->g(h, N, m);
+        return;
+    }
+    g_tables(h, N, m);
+}
+
+/* g() of two independent states */
+static GOST_SIMD_WIPE void g2(union uint512_u *h0, const union uint512_u * RESTRICT N0,
+               const union uint512_u * RESTRICT m0,
+               union uint512_u *h1, const union uint512_u * RESTRICT N1,
+               const union uint512_u * RESTRICT m1)
+{
+    const GOSTHASH2012_HW *hw = gosthash2012_hw();
+
+    if (hw != NULL) {
+        hw->g2(h0, N0, m0, h1, N1, m1);
+        return;
+    }
+    g_tables(h0, N0, m0);
+    g_tables(h1, N1, m1);
 }
 
 static INLINE void stage2(gost2012_hash_ctx * CTX, const union uint512_u *data)
@@ -240,4 +293,106 @@ void gost2012_finish_hash(gost2012_hash_ctx * CTX, unsigned char *digest)
         memcpy(digest, &(CTX->h.QWORD[4]), 32);
     else
         memcpy(digest, &(CTX->h.QWORD[0]), 64);
+}
+
+/* stage2() of two contexts */
+static void stage2_2(gost2012_hash_ctx * c0, const union uint512_u *d0,
+                     gost2012_hash_ctx * c1, const union uint512_u *d1)
+{
+    g2(&(c0->h), &(c0->N), d0, &(c1->h), &(c1->N), d1);
+
+    add512(&(c0->N), &buffer512);
+    add512(&(c0->Sigma), d0);
+    add512(&(c1->N), &buffer512);
+    add512(&(c1->Sigma), d1);
+}
+
+/* stage3() of two contexts with the same bufsize */
+static void stage3_2(gost2012_hash_ctx * c0, gost2012_hash_ctx * c1)
+{
+    gost2012_hash_ctx *c[2];
+    int i;
+
+    c[0] = c0;
+    c[1] = c1;
+    for (i = 0; i < 2; i++)
+        pad(c[i]);
+    g2(&(c0->h), &(c0->N), &(c0->buffer), &(c1->h), &(c1->N), &(c1->buffer));
+    for (i = 0; i < 2; i++) {
+        add512(&(c[i]->Sigma), &c[i]->buffer);
+        memset(&(c[i]->buffer.B[0]), 0, sizeof(uint512_u));
+#ifndef __GOST3411_BIG_ENDIAN__
+        c[i]->buffer.QWORD[0] = c[i]->bufsize << 3;
+#else
+        c[i]->buffer.QWORD[0] = BSWAP64(c[i]->bufsize << 3);
+#endif
+        add512(&(c[i]->N), &(c[i]->buffer));
+    }
+    g2(&(c0->h), &buffer0, &(c0->N), &(c1->h), &buffer0, &(c1->N));
+    g2(&(c0->h), &buffer0, &(c0->Sigma), &(c1->h), &buffer0, &(c1->Sigma));
+}
+
+/*
+ * Two messages of the same length are hashed at once, both contexts must
+ * have buffered the same number of bytes. With AVX-512 the compressions
+ * are interleaved, which is faster than two calls of gost2012_hash_block().
+ */
+void gost2012_hash_block2(gost2012_hash_ctx * c0, const unsigned char *d0,
+                          gost2012_hash_ctx * c1, const unsigned char *d1,
+                          size_t len)
+{
+    size_t bufsize = c0->bufsize;
+
+    if (bufsize != c1->bufsize) {
+        gost2012_hash_block(c0, d0, len);
+        gost2012_hash_block(c1, d1, len);
+        return;
+    }
+
+    while (len) {
+        size_t chunksize = 64 - bufsize;
+
+        if (chunksize > len)
+            chunksize = len;
+
+        memcpy(&c0->buffer.B[bufsize], d0, chunksize);
+        memcpy(&c1->buffer.B[bufsize], d1, chunksize);
+
+        bufsize += chunksize;
+        len -= chunksize;
+        d0 += chunksize;
+        d1 += chunksize;
+
+        if (bufsize == 64) {
+            stage2_2(c0, &(c0->buffer), c1, &(c1->buffer));
+            bufsize = 0;
+        }
+    }
+    c0->bufsize = bufsize;
+    c1->bufsize = bufsize;
+}
+
+/* gost2012_finish_hash() of two contexts */
+void gost2012_finish_hash2(gost2012_hash_ctx * c0, unsigned char *digest0,
+                           gost2012_hash_ctx * c1, unsigned char *digest1)
+{
+    if (c0->bufsize != c1->bufsize) {
+        gost2012_finish_hash(c0, digest0);
+        gost2012_finish_hash(c1, digest1);
+        return;
+    }
+
+    stage3_2(c0, c1);
+
+    c0->bufsize = 0;
+    c1->bufsize = 0;
+
+    if (c0->digest_size == 256)
+        memcpy(digest0, &(c0->h.QWORD[4]), 32);
+    else
+        memcpy(digest0, &(c0->h.QWORD[0]), 64);
+    if (c1->digest_size == 256)
+        memcpy(digest1, &(c1->h.QWORD[4]), 32);
+    else
+        memcpy(digest1, &(c1->h.QWORD[0]), 64);
 }

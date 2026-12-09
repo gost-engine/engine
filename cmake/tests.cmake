@@ -1,5 +1,10 @@
 enable_testing()
 
+# A command that runs the test programs, as CMake 3.29's CMAKE_TEST_LAUNCHER
+# (a list, e.g. "sde64;-spr;--" to run them on an emulated CPU); the perl and
+# shell tests are not affected.
+set(GOST_TEST_LAUNCHER "" CACHE STRING "Command list that runs the test programs")
+
 set(TEST_ENVIRONMENT_COMMON
         TLS13_PATCHED_OPENSSL=${TLS13_PATCHED_OPENSSL}
         CMAKE_CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
@@ -46,7 +51,7 @@ function(add_integration_test)
 
     function(_add_one_test TEST_SUFFIX ENV_VAR)
         set(TEST_NAME "${_CRT_NAME}-${TEST_SUFFIX}")
-        add_test(NAME ${TEST_NAME} COMMAND ${_CRT_NAME})
+        add_test(NAME ${TEST_NAME} COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:${_CRT_NAME}>)
         set_tests_properties(${TEST_NAME}
             PROPERTIES ENVIRONMENT "${${ENV_VAR}}")
     endfunction()
@@ -80,7 +85,7 @@ function(add_unit_test)
 
     add_executable(${_CRT_NAME} ${_CRT_SOURCES})
     target_link_libraries(${_CRT_NAME} PRIVATE ${_CRT_LINK_LIBS})
-    add_test(NAME ${_CRT_NAME} COMMAND ${_CRT_NAME})
+    add_test(NAME ${_CRT_NAME} COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:${_CRT_NAME}>)
 endfunction()
 
 if (GOST_BUILD_ENGINE)
@@ -139,6 +144,8 @@ add_unit_test(NAME test_subgroup)
 add_unit_test(NAME test_gost89)
 add_unit_test(NAME test_gosthash)
 add_unit_test(NAME test_gosthash2012)
+# the architecture-specific code selected (GOST_TEST_HW_EXPECT, see test_hw.c)
+add_unit_test(NAME test_hw)
 
 if(NOT SKIP_PERL_TESTS)
     execute_process(COMMAND perl -MTest2::V0 -e ""

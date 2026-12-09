@@ -9,6 +9,7 @@
  */
 
 #include <string.h>
+#include "gost_visibility.h"
 
 #ifdef __SSE2__
 # define __GOST3411_HAS_SSE2__
@@ -78,3 +79,10 @@ void init_gost2012_hash_ctx(gost2012_hash_ctx * CTX,
 void gost2012_hash_block(gost2012_hash_ctx * CTX,
                          const unsigned char *data, size_t len);
 void gost2012_finish_hash(gost2012_hash_ctx * CTX, unsigned char *digest);
+
+/* Two messages of the same length at once, compressions are interleaved */
+GOST_INTERNAL void gost2012_hash_block2(gost2012_hash_ctx * c0, const unsigned char *d0,
+                          gost2012_hash_ctx * c1, const unsigned char *d1,
+                          size_t len);
+GOST_INTERNAL void gost2012_finish_hash2(gost2012_hash_ctx * c0, unsigned char *digest0,
+                           gost2012_hash_ctx * c1, unsigned char *digest1);

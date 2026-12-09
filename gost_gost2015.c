@@ -8,6 +8,7 @@
 #include "gost_gost2015.h"
 #include "gost_grasshopper_defines.h"
 #include "gost_grasshopper_math.h"
+#include "gost_mgm_gf.h"
 #include "gost_tls12_additional.h"
 #include "e_gost_err.h"
 #include <string.h>
@@ -218,10 +219,12 @@ int init_zero_kdf_seed(unsigned char *kdf_seed)
     return is_zero_kdfseed ? RAND_bytes(kdf_seed, 8) : 1;
 }
 
-void gost_mgm128_init(mgm128_context *ctx, void *key, block128_f block, mul128_f mul_gf, int blen)
+void gost_mgm128_init(mgm128_context *ctx, void *key, block128_f block,
+                      mgm_blocks_f blocks, mul128_f mul_gf, int blen)
 {
     memset(ctx, 0, sizeof(*ctx));
     ctx->block = block;
+    ctx->blocks = blocks;
     ctx->mul_gf = mul_gf;
     ctx->key = key;
     ctx->blocklen = blen;
@@ -247,6 +250,151 @@ int gost_mgm128_setiv(mgm128_context *ctx, const unsigned char *iv,
     memcpy(ctx->nonce.c, iv, ctx->blocklen);
     ctx->nonce.c[0] &= 0x7f;    /* IV - random vector, but 1st bit should be 0 */
     return 1;
+}
+
+/*
+ * Full blocks are processed in chunks. Counters Y_i and Z_i of a chunk are
+ * encrypted by one multi-block call (SIMD ciphers process them in
+ * parallel), then products H_i (x) C_i of the chunk are summed with one
+ * reduction.
+ */
+#define MGM_CHUNK_BYTES 1024
+
+static uint64_t mgm_load_be(const unsigned char *p, int len)
+{
+    uint64_t v = 0;
+    int i;
+
+    for (i = 0; i < len; i++)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+static void mgm_store_be64(unsigned char *p, uint64_t v)
+{
+    p[0] = (unsigned char)(v >> 56);
+    p[1] = (unsigned char)(v >> 48);
+    p[2] = (unsigned char)(v >> 40);
+    p[3] = (unsigned char)(v >> 32);
+    p[4] = (unsigned char)(v >> 24);
+    p[5] = (unsigned char)(v >> 16);
+    p[6] = (unsigned char)(v >> 8);
+    p[7] = (unsigned char)v;
+}
+
+static void mgm_store_be32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+/*
+ * Counter values for blocks, the half at offset off is incremented
+ * modulo 2^(bl * 4), the other half is copied.
+ */
+static void mgm_counters(unsigned char *buf, unsigned char *ctr, int bl,
+                         int off, size_t blocks)
+{
+    int fix = bl / 2 - off;
+    uint64_t c = mgm_load_be(ctr + off, bl / 2);
+    size_t i;
+
+    if (bl == 16) {
+        for (i = 0; i < blocks; i++, c++, buf += 16) {
+            memcpy(buf + fix, ctr + fix, 8);
+            mgm_store_be64(buf + off, c);
+        }
+        mgm_store_be64(ctr + off, c);
+    } else {
+        for (i = 0; i < blocks; i++, c++, buf += 8) {
+            memcpy(buf + fix, ctr + fix, 4);
+            mgm_store_be32(buf + off, (uint32_t)c);
+        }
+        mgm_store_be32(ctr + off, (uint32_t)c);
+    }
+}
+
+static void mgm_encrypt_blocks(mgm128_context *ctx, unsigned char *buf,
+                               size_t blocks)
+{
+    size_t i;
+
+    if (ctx->blocks != NULL) {
+        ctx->blocks(buf, buf, blocks, ctx->key);
+        return;
+    }
+    for (i = 0; i < blocks; i++)
+        (*ctx->block) (buf + i * ctx->blocklen, buf + i * ctx->blocklen,
+                       ctx->key);
+}
+
+static void mgm_xor(unsigned char *out, const unsigned char *in,
+                    const unsigned char *gamma, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i + 8 <= len; i += 8) {
+        uint64_t a, b;
+
+        memcpy(&a, in + i, 8);
+        memcpy(&b, gamma + i, 8);
+        a ^= b;
+        memcpy(out + i, &a, 8);
+    }
+    for (; i < len; i++)
+        out[i] = in[i] ^ gamma[i];
+}
+
+static void mgm_bulk_aad(mgm128_context *ctx, const unsigned char *aad,
+                         size_t blocks)
+{
+    unsigned char buf[2 * MGM_CHUNK_BYTES];
+    int bl = ctx->blocklen;
+    size_t chunk = 2 * MGM_CHUNK_BYTES / bl, used = 0;
+
+    while (blocks) {
+        size_t n = blocks < chunk ? blocks : chunk;
+
+        mgm_counters(buf, ctx->Zi.c, bl, 0, n);             // Z_i
+        mgm_encrypt_blocks(ctx, buf, n);                    // H_i = E_K(Z_i)
+        gost_mgm_gf_sum(bl, ctx->sum.c, buf, aad, n);       // sum of H_i (x) A_i
+        if (n * bl > used)
+            used = n * bl;
+        aad += n * bl;
+        blocks -= n;
+    }
+    OPENSSL_cleanse(buf, used);
+}
+
+static void mgm_bulk_crypt(mgm128_context *ctx, const unsigned char *in,
+                           unsigned char *out, size_t blocks, int enc)
+{
+    unsigned char buf[2 * MGM_CHUNK_BYTES];
+    int bl = ctx->blocklen;
+    size_t chunk = MGM_CHUNK_BYTES / bl, used = 0;
+
+    while (blocks) {
+        size_t n = blocks < chunk ? blocks : chunk;
+        size_t len = n * bl;
+        unsigned char *h = buf + len;
+
+        mgm_counters(buf, ctx->Yi.c, bl, bl / 2, n);        // Y_i
+        mgm_counters(h, ctx->Zi.c, bl, 0, n);               // Z_i
+        mgm_encrypt_blocks(ctx, buf, 2 * n);                // E_K(Y_i), H_i = E_K(Z_i)
+        if (!enc)
+            gost_mgm_gf_sum(bl, ctx->sum.c, h, in, n);      // sum of H_i (x) C_i
+        mgm_xor(out, in, buf, len);                         // C_i = P_i (xor) E_K(Y_i)
+        if (enc)
+            gost_mgm_gf_sum(bl, ctx->sum.c, h, out, n);
+        if (2 * len > used)
+            used = 2 * len;
+        in += len;
+        out += len;
+        blocks -= n;
+    }
+    OPENSSL_cleanse(buf, used);
 }
 
 int gost_mgm128_aad(mgm128_context *ctx, const unsigned char *aad,
@@ -299,14 +447,12 @@ int gost_mgm128_aad(mgm128_context *ctx, const unsigned char *aad,
             return 0;
         }
     }
-    while (len >= bl) {
-        (*block) (ctx->Zi.c, ctx->Hi.c, key);                       // H_i = E_K(Z_i)
-        mul_gf(ctx->mul.u, ctx->Hi.u, (uint64_t *)aad);             // H_i (x) A_i
-        grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,        // acc XOR
-            (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
-        inc_counter(ctx->Zi.c, bl / 2);                                  // Z_{i+1} = incr_l(Z_i)
-        aad += bl;
-        len -= bl;
+    if (len >= (size_t)bl) {
+        size_t blocks = len / bl;
+
+        mgm_bulk_aad(ctx, aad, blocks);
+        aad += blocks * bl;
+        len -= blocks * bl;
     }
     if (len) {
         n = (unsigned int)len;
@@ -365,8 +511,15 @@ int gost_mgm128_encrypt(mgm128_context *ctx, const unsigned char *in,
     }
 
     n = mres % bl;
-    // TODO: replace with full blocks processing
     for (i = 0; i < len; ++i) {
+        if (n == 0 && len - i >= (size_t)bl) {
+            size_t blocks = (len - i) / bl;
+
+            mgm_bulk_crypt(ctx, in + i, out + i, blocks, 1);
+            i += blocks * bl;
+            if (i == len)
+                break;
+        }
         if (n == 0) {
             (*block) (ctx->Yi.c, ctx->EKi.c, key);          // E_K(Y_i)
             inc_counter(ctx->Yi.c + bl / 2, bl / 2);        // Y_i = incr_r(Y_{i-1})
@@ -399,6 +552,10 @@ int gost_mgm128_decrypt(mgm128_context *ctx, const unsigned char *in,
     int bl = ctx->blocklen;
 
     if (mlen == 0) {
+        if (alen == 0) {
+            ctx->nonce.c[0] |= 0x80;
+            (*block) (ctx->nonce.c, ctx->Zi.c, key);    // Z_1 = E_K(1 || nonce)
+        }
         ctx->nonce.c[0] &= 0x7f;
         (*block) (ctx->nonce.c, ctx->Yi.c, key);  // Y_1 = E_K(0 || nonce)
     }
@@ -428,9 +585,16 @@ int gost_mgm128_decrypt(mgm128_context *ctx, const unsigned char *in,
     }
 
     n = mres % bl;
-    // TODO: replace with full blocks processing
     for (i = 0; i < len; ++i) {
         uint8_t c;
+        if (n == 0 && len - i >= (size_t)bl) {
+            size_t blocks = (len - i) / bl;
+
+            mgm_bulk_crypt(ctx, in + i, out + i, blocks, 0);
+            i += blocks * bl;
+            if (i == len)
+                break;
+        }
         if (n == 0) {
             (*block) (ctx->Yi.c, ctx->EKi.c, key);      // E_K(Y_i)
             inc_counter(ctx->Yi.c + bl / 2, bl / 2);    // Y_i = incr_r(Y_{i-1})

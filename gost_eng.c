@@ -496,6 +496,7 @@ static int bind_gost_engine(ENGINE* e) {
 
     ENGINE_register_all_complete();
 
+    init_cached_groups();
     ERR_load_GOST_strings();
     ret = 1;
   end:

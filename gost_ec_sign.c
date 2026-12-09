@@ -7,6 +7,8 @@
  *          Requires OpenSSL 1.0.0+ for compilation                   *
  **********************************************************************/
 #include "gost_lcl.h"
+#include "gost_ecp_hw.h"
+#include "gost_ec_modinv.h"
 #include <string.h>
 #include <openssl/rand.h>
 #include <openssl/ecdsa.h>
@@ -58,9 +60,13 @@ static R3410_ec_params *gost_nid2params(int nid)
     return NULL;
 }
 
+static void subgroup_cache_free(void);
+
 void free_cached_groups()
 {
     R3410_ec_params *params;
+
+    subgroup_cache_free();
 
     /* Search nid in 2012 paramset */
     params = R3410_2012_512_paramset;
@@ -173,6 +179,15 @@ int fill_GOST_EC_params(EC_KEY *eckey, int nid)
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
     return ok;
+}
+
+const char *gost_ecp_hw(void)
+{
+#if defined(GOST_ECP_HW) && defined(GOST_HW_X86_64)
+    return gost_ecp_hw_x86_64();
+#else
+    return NULL;
+#endif
 }
 
 /*
@@ -319,6 +334,67 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 }
 
 /*
+ * Public keys that passed the subgroup check below: it is done when a key
+ * is decoded and again on every verification, and its result depends only
+ * on the curve and the point. Entries are replaced in turn; a key not found
+ * is checked again. Only public data is kept.
+ *
+ * The lock lives from init_cached_groups() (engine bind, provider init) to
+ * free_cached_groups() (engine destroy, provider teardown); without it the
+ * cache is not used.
+ */
+#define SUBGROUP_CACHE_SIZE 16
+static struct {
+    int nid;
+    size_t len;
+    unsigned char pt[1 + 2 * 64];
+} subgroup_cache[SUBGROUP_CACHE_SIZE];
+static unsigned int subgroup_cache_next;
+static CRYPTO_RWLOCK *subgroup_cache_lock;
+
+void init_cached_groups(void)
+{
+    if (subgroup_cache_lock == NULL)
+        subgroup_cache_lock = CRYPTO_THREAD_lock_new();
+}
+
+static void subgroup_cache_free(void)
+{
+    CRYPTO_THREAD_lock_free(subgroup_cache_lock);
+    subgroup_cache_lock = NULL;
+    memset(subgroup_cache, 0, sizeof(subgroup_cache));
+    subgroup_cache_next = 0;
+}
+
+static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
+{
+    int i, found = 0;
+
+    if (subgroup_cache_lock == NULL
+        || !CRYPTO_THREAD_read_lock(subgroup_cache_lock))
+        return 0;
+    for (i = 0; i < SUBGROUP_CACHE_SIZE && !found; i++)
+        found = subgroup_cache[i].nid == nid && subgroup_cache[i].len == len
+            && memcmp(subgroup_cache[i].pt, pt, len) == 0;
+    CRYPTO_THREAD_unlock(subgroup_cache_lock);
+    return found;
+}
+
+static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
+{
+    unsigned int i;
+
+    if (subgroup_cache_lock == NULL
+        || !CRYPTO_THREAD_write_lock(subgroup_cache_lock))
+        return;
+    i = subgroup_cache_next++ % SUBGROUP_CACHE_SIZE;
+    subgroup_cache[i].nid = nid;
+    subgroup_cache[i].len = len;
+    memcpy(subgroup_cache[i].pt, pt, len);
+    CRYPTO_THREAD_unlock(subgroup_cache_lock);
+}
+
+/*
  * Checks that q*pub_key is the point at infinity, i.e. that pub_key
  * belongs to the subgroup of order q.  For parameter sets with
  * cofactor 1 the check is trivially true and is skipped.
@@ -330,7 +406,9 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
     BIGNUM *order = NULL;
     EC_POINT *check = NULL;
     const BIGNUM *cofactor = NULL;
-    int ok = 0;
+    unsigned char pt[1 + 2 * 64];
+    size_t len = 0;
+    int ok = 0, nid;
 
     if (!group || !pub_key)
         return 0;
@@ -346,6 +424,31 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
         return 0;
 
     BN_CTX_start(ctx);
+    nid = EC_GROUP_get_curve_name(group);
+    if (nid != NID_undef)
+        len = EC_POINT_point2oct(group, pub_key, POINT_CONVERSION_UNCOMPRESSED,
+                                 pt, sizeof(pt), ctx);
+    if (len > 0 && subgroup_cache_find(nid, pt, len)) {
+        ok = 1;
+        goto end;
+    }
+    ok = -1;
+#if defined(GOST_ECP_HW)
+    /* the Edwards curves (cofactor 4), architecture-specific (arch/<arch>/) */
+    switch (nid) {
+    case NID_id_tc26_gost_3410_2012_256_paramSetA:
+        ok = point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(group,
+                                                                    pub_key, ctx);
+        break;
+    case NID_id_tc26_gost_3410_2012_512_paramSetC:
+        ok = point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(group,
+                                                                    pub_key, ctx);
+        break;
+    }
+#endif
+    if (ok >= 0)
+        goto checked;
+    ok = 0;
     order = BN_CTX_get(ctx);
     check = EC_POINT_new(group);
     if (order && check
@@ -354,6 +457,10 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
         && EC_POINT_is_at_infinity(group, check))
         ok = 1;
 
+ checked:
+    if (ok == 1 && len > 0)
+        subgroup_cache_add(nid, pt, len);
+ end:
     EC_POINT_free(check);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
@@ -434,7 +541,9 @@ int gost_ec_verify(const unsigned char *dgst, int dgst_len,
         GOSTerr(GOST_F_GOST_EC_VERIFY, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    v = BN_mod_inverse(v, e, order, ctx);
+    /* constant-time safegcd, faster than BN_mod_inverse() */
+    if (!gost_bn_mod_inverse(v, e, order))
+        v = BN_mod_inverse(v, e, order, ctx);
     if (!v || !BN_mod_mul(z1, sig_s, v, order, ctx)
         || !BN_sub(tmp, order, sig_r)
         || !BN_mod_mul(z2, tmp, v, order, ctx)) {
