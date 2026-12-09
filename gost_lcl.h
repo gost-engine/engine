@@ -17,10 +17,12 @@
 # include <openssl/x509.h>
 # include <openssl/ec.h>
 # include <openssl/asn1.h>
+# include "gost_visibility.h"
 # include "gost89.h"
 # include "gosthash.h"
 # include "gost_digest.h"
 # include "gost_cipher.h"
+# include "gost_tls12_additional_tlstree.h"
 
 /*
  * This definitions are added in the patch to OpenSSL 3.4.2 version to support
@@ -222,6 +224,7 @@ struct ossl_gost_cipher_ctx {
     unsigned char tag[8];
     gost_ctx cctx;
     EVP_MD_CTX *omac_ctx;
+    gost_tlstree_cache tlstree;     /* TLSTREE keys of the CTR mode */
 };
 /* Structure to map parameter NID to S-block */
 struct gost_cipher_info {
@@ -284,6 +287,16 @@ CURVEDEF(id_tc26_gost_3410_2012_256_paramSetA)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetA)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetB)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetC)
+/*
+ * order * q is infinity: 1 or 0, -1 if not computed here; built with the
+ * architecture-specific replacements of ecp_id_*.c (GOST_ECP_HW)
+ */
+GOST_INTERNAL
+int point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(const EC_GROUP *group,
+                                                          const EC_POINT *q, BN_CTX *ctx);
+GOST_INTERNAL
+int point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(const EC_GROUP *group,
+                                                          const EC_POINT *q, BN_CTX *ctx);
 
 /* VKO */
 int VKO_compute_key(unsigned char *shared_key,

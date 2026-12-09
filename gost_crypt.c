@@ -10,11 +10,13 @@
  **********************************************************************/
 #include <string.h>
 #include "gost89.h"
+#include "gost89_hw.h"
 #include <openssl/err.h>
 #include <openssl/rand.h>
 #include "e_gost_err.h"
 #include "gost_lcl.h"
 #include "gost_gost2015.h"
+#include "gost_mgm_gf.h"
 #include "gost_tls12_additional.h"
 #include "gost_digest_details.h"
 #include "gost_cipher_details.h"
@@ -199,7 +201,8 @@ GOST_cipher magma_mgm_cipher = {
     .iv_len = 8,
     .flags = EVP_CIPH_NO_PADDING |
         EVP_CIPH_CUSTOM_IV | EVP_CIPH_FLAG_CUSTOM_CIPHER |
-        EVP_CIPH_CTRL_INIT | EVP_CIPH_FLAG_AEAD_CIPHER,
+        EVP_CIPH_CTRL_INIT | EVP_CIPH_FLAG_AEAD_CIPHER |
+        EVP_CIPH_CUSTOM_COPY,
     .init = gost_magma_cipher_init_mgm,
     .do_cipher = gost_magma_cipher_do_mgm,
     .ctrl = gost_magma_mgm_ctrl,
@@ -514,53 +517,20 @@ void gost_magma_encrypt_wrap(unsigned char *in, unsigned char *out,
     }
 }
 
-/* ----------------------------------------------------------------------------------------------- */
-/*! Функция реализует операцию умножения двух элементов конечного поля \f$ \mathbb F_{2^{64}}\f$,
-    порожденного неприводимым многочленом
-    \f$ f(x) = x^{64} + x^4 + x^3 + x + 1 \in \mathbb F_2[x]\f$. Для умножения используется
-    простейшая реализация, основанная на приведении по модулю после каждого шага алгоритма.        */
-/* ----------------------------------------------------------------------------------------------- */
-static void gf64_mul (uint64_t *result, uint64_t *arg1, uint64_t *arg2)
+/* Several blocks for MGM, with the architecture-specific code if it pays off */
+static void gost_magma_encrypt_blocks_wrap(const unsigned char *in,
+                                           unsigned char *out, size_t blocks,
+                                           void *key)
 {
-	int i = 0;
-	register uint64_t t, X0;
-	uint64_t Z0 = 0;
+    struct ossl_gost_cipher_ctx *c = key;
+    const GOST89_HW *hw = gost89_hw();
 
-#ifdef L_ENDIAN
-	X0 = BSWAP64(*arg1);
-#else
-	X0 = *arg1;
-#endif
-
-#ifdef L_ENDIAN
-	t = BSWAP64(*(arg2));
-#else
-	t = *(arg2);
-#endif
-
-	for (i = 0; i < 63; i++) {
-		if (t & 0x1) {
-			Z0 ^= X0;
-		}
-		t >>= 1;
-		if (X0 & 0x8000000000000000) {
-			X0 <<= 1;
-			X0 ^= 0x1b;
-		}
-		else {
-			X0 <<= 1;
-		}
-	}
-
-	if (t & 0x1) {
-		Z0 ^= X0;
-	}
-
-#ifdef L_ENDIAN
-	*(result) = BSWAP64(Z0);
-#else
-	*(result) = Z0;
-#endif
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        hw->magma_enc(&c->cctx, in, out, blocks);
+        return;
+    }
+    for (; blocks; blocks--, in += 8, out += 8)
+        magmacrypt(&c->cctx, in, out);
 }
 
 static int gost_magma_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char *key,
@@ -578,8 +548,10 @@ static int gost_magma_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char 
             return 0;
         magma_key(&(mctx->ks.g_ks.cctx), key);
         magma_master_key(&(mctx->ks.g_ks.cctx), key);
+        gost_tlstree_cache_clear(&mctx->tlstree);
         gost_mgm128_init(&mctx->mgm, &mctx->ks,
-                         (block128_f) gost_magma_encrypt_wrap, gf64_mul, bl);
+                         (block128_f) gost_magma_encrypt_wrap,
+                         gost_magma_encrypt_blocks_wrap, gost_mgm_gf64_mul, bl);
 
         /*
          * If we have an iv can set it directly, otherwise use saved IV.
@@ -620,20 +592,11 @@ static void gost_crypt_mesh(void *ctx, unsigned char *iv, unsigned char *buf)
     c->count = c->count % 1024 + 8;
 }
 
-static void gost_cnt_next(void *ctx, unsigned char *iv, unsigned char *buf)
+/* Add constants C2 and C1 to the counter of CNT mode */
+static void gost_cnt_inc(unsigned char *buf1)
 {
-    struct ossl_gost_cipher_ctx *c = ctx;
     word32 g, go;
-    unsigned char buf1[8];
-    assert(c->count % 8 == 0 && c->count <= 1024);
-    if (c->key_meshing && c->count == 1024) {
-        cryptopro_key_meshing(&(c->cctx), iv);
-    }
-    if (c->count == 0) {
-        gostcrypt(&(c->cctx), iv, buf1);
-    } else {
-        memcpy(buf1, iv, 8);
-    }
+
     g = buf1[0] | (buf1[1] << 8) | (buf1[2] << 16) | ((word32) buf1[3] << 24);
     g += 0x01010101;
     buf1[0] = (unsigned char)(g & 0xff);
@@ -649,6 +612,22 @@ static void gost_cnt_next(void *ctx, unsigned char *iv, unsigned char *buf)
     buf1[5] = (unsigned char)((g >> 8) & 0xff);
     buf1[6] = (unsigned char)((g >> 16) & 0xff);
     buf1[7] = (unsigned char)((g >> 24) & 0xff);
+}
+
+static void gost_cnt_next(void *ctx, unsigned char *iv, unsigned char *buf)
+{
+    struct ossl_gost_cipher_ctx *c = ctx;
+    unsigned char buf1[8];
+    assert(c->count % 8 == 0 && c->count <= 1024);
+    if (c->key_meshing && c->count == 1024) {
+        cryptopro_key_meshing(&(c->cctx), iv);
+    }
+    if (c->count == 0) {
+        gostcrypt(&(c->cctx), iv, buf1);
+    } else {
+        memcpy(buf1, iv, 8);
+    }
+    gost_cnt_inc(buf1);
     memcpy(iv, buf1, 8);
     gostcrypt(&(c->cctx), buf1, buf);
     c->count = c->count % 1024 + 8;
@@ -677,6 +656,12 @@ static int gost_cipher_do_cbc(GOST_cipher_ctx *ctx, unsigned char *out,
             inl -= 8;
         }
     } else {
+        const GOST89_HW *hw = gost89_hw();
+
+        if (hw != NULL && inl / 8 >= hw->min_blocks) {
+            hw->gost_dec_cbc(&(c->cctx), iv, in_ptr, out_ptr, inl / 8);
+            return 1;
+        }
         while (inl > 0) {
             unsigned char tmpiv[8];
             gostdecrypt(&(c->cctx), in_ptr, b);
@@ -698,6 +683,15 @@ static int magma_cipher_do_ecb(GOST_cipher_ctx *ctx, unsigned char *out,
                         const unsigned char *in, size_t inl)
 {
     struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    const GOST89_HW *hw = gost89_hw();
+
+    if (hw != NULL && inl / 8 >= hw->min_blocks) {
+        if (GOST_cipher_ctx_encrypting(ctx))
+            hw->magma_enc(&(c->cctx), in, out, inl / 8);
+        else
+            hw->magma_dec(&(c->cctx), in, out, inl / 8);
+        return 1;
+    }
     if (GOST_cipher_ctx_encrypting(ctx)) {
         while (inl > 0) {
             magmacrypt(&(c->cctx), in, out);
@@ -740,6 +734,12 @@ static int magma_cipher_do_cbc(GOST_cipher_ctx *ctx, unsigned char *out,
             inl -= 8;
         }
     } else {
+        const GOST89_HW *hw = gost89_hw();
+
+        if (hw != NULL && inl / 8 >= hw->min_blocks) {
+            hw->magma_dec_cbc(&(c->cctx), iv, in_ptr, out_ptr, inl / 8);
+            return 1;
+        }
         while (inl > 0) {
             magmadecrypt(&(c->cctx), in_ptr, b);
             memcpy(d, in_ptr, 8);
@@ -784,6 +784,7 @@ static int magma_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *out,
     unsigned char *iv = GOST_cipher_ctx_iv_noconst(ctx);
     unsigned int num = GOST_cipher_ctx_num(ctx);
     size_t blocks, i, lasted = inl;
+    const GOST89_HW *hw = gost89_hw();
 /* Process partial blocks */
     while ((num & MAGMA_BLOCK_MASK) && lasted) {
         *out_ptr++ = *in_ptr++ ^ buf[num & MAGMA_BLOCK_MASK];
@@ -791,6 +792,29 @@ static int magma_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *out,
         num++;
     }
     blocks = lasted / MAGMA_BLOCK_SIZE;
+
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        while (blocks > 0) {
+            size_t chunk = blocks;
+
+            apply_acpkm_magma(c, &num);
+            /* same number of blocks as the loop below makes before next meshing */
+            if (c->key_meshing) {
+                size_t left = ((unsigned int)c->key_meshing - num
+                               + MAGMA_BLOCK_SIZE - 1) / MAGMA_BLOCK_SIZE;
+
+                if (chunk > left)
+                    chunk = left;
+            }
+            hw->magma_ctr(&(c->cctx), iv, in_ptr, out_ptr, chunk, buf);
+            c->count += chunk * MAGMA_BLOCK_SIZE;
+            in_ptr += chunk * MAGMA_BLOCK_SIZE;
+            out_ptr += chunk * MAGMA_BLOCK_SIZE;
+            num += chunk * MAGMA_BLOCK_SIZE;
+            lasted -= chunk * MAGMA_BLOCK_SIZE;
+            blocks -= chunk;
+        }
+    }
 
 /* Process full blocks */
     for (i = 0; i < blocks; i++) {
@@ -900,6 +924,23 @@ static int gost_magma_cipher_do_mgm(GOST_cipher_ctx *ctx, unsigned char *out,
 
 }
 
+/*
+ * Number of blocks (up to avail) which CFB and CNT modes process before the
+ * next key meshing, and the block counter after them. gost_crypt_mesh() and
+ * gost_cnt_next() advance the counter as count = count % 1024 + 8 and mesh
+ * the key when it is 1024.
+ */
+static size_t gost_mesh_blocks(struct ossl_gost_cipher_ctx *c, size_t avail)
+{
+    size_t n = avail < GOST89_HW_MODE_BLOCKS ? avail : GOST89_HW_MODE_BLOCKS;
+
+    if (c->key_meshing && (1024 - c->count) / 8 < n)
+        n = (1024 - c->count) / 8;
+    if (n > 0)
+        c->count = (c->count + 8 * n - 8) % 1024 + 8;
+    return n;
+}
+
 /* GOST encryption in CFB mode */
 static int gost_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
                        const unsigned char *in, size_t inl)
@@ -910,6 +951,7 @@ static int gost_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
     size_t j = 0;
     unsigned char *buf = GOST_cipher_ctx_buf_noconst(ctx);
     unsigned char *iv = GOST_cipher_ctx_iv_noconst(ctx);
+    const GOST89_HW *hw = gost89_hw();
 /* process partial block if any */
     if (GOST_cipher_ctx_num(ctx)) {
         for (j = GOST_cipher_ctx_num(ctx), i = 0; j < 8 && i < inl;
@@ -927,6 +969,39 @@ static int gost_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
             GOST_cipher_ctx_set_num(ctx, j);
             return 1;
         }
+    }
+
+    if (hw != NULL && !GOST_cipher_ctx_encrypting(ctx)
+        && (inl - i) / 8 >= hw->min_blocks) {
+        struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+        unsigned char gamma[GOST89_HW_MODE_BLOCKS * 8];
+        size_t n, used = 0;
+
+        while ((inl - i) >= 8) {
+            /* blocks until next key meshing are independent */
+            n = gost_mesh_blocks(c, (inl - i) / 8);
+            if (n == 0) {
+                gost_crypt_mesh(c, iv, buf);
+                memcpy(iv, in_ptr, 8);
+                for (j = 0; j < 8; j++)
+                    out_ptr[j] = buf[j] ^ in_ptr[j];
+                n = 1;
+            } else {
+                memcpy(gamma, iv, 8);
+                memcpy(gamma + 8, in_ptr, (n - 1) * 8);
+                memcpy(iv, in_ptr + (n - 1) * 8, 8);
+                hw->gost_enc(&(c->cctx), gamma, gamma, n);
+                hw->xor_bytes(out_ptr, in_ptr, gamma, n * 8);
+                memcpy(buf, gamma + (n - 1) * 8, 8);
+                if (used < n * 8)
+                    used = n * 8;
+            }
+            i += n * 8;
+            in_ptr += n * 8;
+            out_ptr += n * 8;
+        }
+        /* only the used part holds keystream */
+        OPENSSL_cleanse(gamma, used);
     }
 
     for (; (inl - i) >= 8; i += 8, in_ptr += 8, out_ptr += 8) {
@@ -976,6 +1051,7 @@ static int gost_cipher_do_cnt(GOST_cipher_ctx *ctx, unsigned char *out,
     size_t j;
     unsigned char *buf = GOST_cipher_ctx_buf_noconst(ctx);
     unsigned char *iv = GOST_cipher_ctx_iv_noconst(ctx);
+    const GOST89_HW *hw = gost89_hw();
 /* process partial block if any */
     if (GOST_cipher_ctx_num(ctx)) {
         for (j = GOST_cipher_ctx_num(ctx), i = 0; j < 8 && i < inl;
@@ -988,6 +1064,59 @@ static int gost_cipher_do_cnt(GOST_cipher_ctx *ctx, unsigned char *out,
             GOST_cipher_ctx_set_num(ctx, j);
             return 1;
         }
+    }
+
+    if (hw != NULL && (inl - i) / 8 >= hw->min_blocks) {
+        struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+        unsigned char gamma[GOST89_HW_MODE_BLOCKS * 8];
+        size_t n, used = 0;
+
+        while ((inl - i) >= 8) {
+            /* N3 and N4 halves of the counter, as gost_cnt_inc() */
+            word32 n3 = iv[0] | (iv[1] << 8) | (iv[2] << 16)
+                | ((word32) iv[3] << 24);
+            word32 n4 = iv[4] | (iv[5] << 8) | (iv[6] << 16)
+                | ((word32) iv[7] << 24);
+
+            size_t k;
+
+            /* counters of blocks which need neither key meshing nor initial encryption */
+            n = c->count != 0 ? gost_mesh_blocks(c, (inl - i) / 8) : 0;
+            for (k = 0; k < n; k++) {
+                unsigned char *g = gamma + k * 8;
+
+                n3 += 0x01010101;
+                n4 += 0x01010104;
+                if (n4 < 0x01010104)    /* overflow, addition modulo 2^32 - 1 */
+                    n4++;
+                g[0] = (unsigned char)n3;
+                g[1] = (unsigned char)(n3 >> 8);
+                g[2] = (unsigned char)(n3 >> 16);
+                g[3] = (unsigned char)(n3 >> 24);
+                g[4] = (unsigned char)n4;
+                g[5] = (unsigned char)(n4 >> 8);
+                g[6] = (unsigned char)(n4 >> 16);
+                g[7] = (unsigned char)(n4 >> 24);
+            }
+            if (n == 0) {
+                gost_cnt_next(c, iv, buf);
+                for (j = 0; j < 8; j++)
+                    out_ptr[j] = buf[j] ^ in_ptr[j];
+                n = 1;
+            } else {
+                memcpy(iv, gamma + (n - 1) * 8, 8);
+                hw->gost_enc(&(c->cctx), gamma, gamma, n);
+                hw->xor_bytes(out_ptr, in_ptr, gamma, n * 8);
+                memcpy(buf, gamma + (n - 1) * 8, 8);
+                if (used < n * 8)
+                    used = n * 8;
+            }
+            i += n * 8;
+            in_ptr += n * 8;
+            out_ptr += n * 8;
+        }
+        /* only the used part holds keystream */
+        OPENSSL_cleanse(gamma, used);
     }
 
     for (; (inl - i) >= 8; i += 8, in_ptr += 8, out_ptr += 8) {
@@ -1025,6 +1154,7 @@ static int gost_cipher_cleanup(GOST_cipher_ctx *ctx)
     struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
 		EVP_MD_CTX_free(c->omac_ctx);
     gost_destroy(&(c->cctx));
+    gost_tlstree_cache_clear(&c->tlstree);
     GOST_cipher_ctx_set_app_data(ctx, NULL);
     return 1;
 }
@@ -1037,6 +1167,7 @@ static int gost_magma_mgm_cleanup(GOST_cipher_ctx *c)
         return 0;
     gost_destroy(&mctx->ks.g_ks.cctx);
     OPENSSL_cleanse(&mctx->mgm, sizeof(mctx->mgm));
+    gost_tlstree_cache_clear(&mctx->tlstree);
     GOST_cipher_ctx_set_app_data(c, NULL);
     return 1;
 }
@@ -1058,6 +1189,7 @@ static int gost_magma_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void *ptr)
         mctx->iv = iv;
         mctx->taglen = -1;
         mctx->tlstree_mode = TLSTREE_MODE_NONE;
+        gost_tlstree_cache_clear(&mctx->tlstree);
         return 1;
 
     case EVP_CTRL_GET_IVLEN:
@@ -1108,16 +1240,34 @@ static int gost_magma_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void *ptr)
         }
         return 1;
 
+    case EVP_CTRL_COPY:
+        {
+            GOST_cipher_ctx *out = ptr;
+            gost_mgm_ctx *out_mctx =
+                (gost_mgm_ctx *)GOST_cipher_ctx_get_cipher_data(out);
+
+            /* the copy must use its own key schedule and IV buffer */
+            out_mctx->mgm.key = &out_mctx->ks;
+            out_mctx->iv = GOST_cipher_ctx_iv_noconst(out);
+        }
+        return 1;
+
     case EVP_CTRL_TLSTREE:
         {
             unsigned char newkey[32];
-            if (gost_tlstree_magma_mgm(
+            /*
+             * The key changes once per several records (every record for
+             * MGM_S): 2 means the key installed after the previous call is
+             * still the right one.
+             */
+            if (gost_tlstree_magma_mgm_cached(&mctx->tlstree,
                     (const unsigned char *)mctx->ks.g_ks.cctx.master_key,
                     newkey, (const unsigned char *)ptr, mctx->tlstree_mode)
-                  > 0) {
+                  == 1) {
                 magma_key(&mctx->ks.g_ks.cctx, newkey);
-                OPENSSL_cleanse(newkey, sizeof(newkey));
+                gost_tlstree_cache_installed(&mctx->tlstree);
             }
+            OPENSSL_cleanse(newkey, sizeof(newkey));
         }
         return 1;
 
@@ -1306,8 +1456,12 @@ static int magma_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr)
                 return -1;
             }
 
-            if (gost_tlstree_magma_cbc((const unsigned char *)c->master_key, newkey,
+            if (gost_tlstree_magma_cbc_cached(&ctr_ctx->tlstree,
+                             (const unsigned char *)c->master_key, newkey,
                              (const unsigned char *)seq, TLSTREE_MODE_NONE) > 0) {
+                /* the key changes once per many records, see magma_key_equal() */
+                int same = magma_key_equal(c, newkey);
+
                 memset(adjusted_iv, 0, 8);
                 memcpy(adjusted_iv, GOST_cipher_ctx_original_iv(ctx), 4);
                 for (j = 3, carry = 0; j >= 0; j--)
@@ -1319,7 +1473,8 @@ static int magma_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr)
                 GOST_cipher_ctx_set_num(ctx, 0);
                 memcpy(GOST_cipher_ctx_iv_noconst(ctx), adjusted_iv, 8);
 
-                magma_key(c, newkey);
+                if (!same)
+                    magma_key(c, newkey);
                 OPENSSL_cleanse(newkey, sizeof(newkey));
                 return 1;
           }

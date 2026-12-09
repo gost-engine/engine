@@ -10,6 +10,8 @@
 #ifndef GOST89_H
 # define GOST89_H
 
+# include "gost_visibility.h"
+
 /* Typedef for unsigned 32-bit integer */
 # if __LONG_MAX__ > 2147483647L
 typedef unsigned int u4;
@@ -31,6 +33,9 @@ typedef struct {
     byte k1[16];
 } gost_subst_block;
 
+/* Number of key masks requested from RAND at once */
+# define GOST_MASK_POOL 8
+
 /* Cipher context includes key and preprocessed  substitution block */
 typedef struct {
     u4 master_key[8];
@@ -38,6 +43,21 @@ typedef struct {
     u4 mask[8];
     /* Constant s-boxes -- set up in gost_init(). */
     u4 k87[256], k65[256], k43[256], k21[256];
+    /*
+     * Unused random key masks: key meshing (every 1 KB in CNT and CFB modes,
+     * every section in CTR-ACPKM) takes a new mask, one RAND call per mask
+     * would cost more than encryption of the section itself.
+     */
+    u4 mask_pool[8 * GOST_MASK_POOL];
+    unsigned int mask_left;
+    /*
+     * The same S-boxes as 4-bit lookup tables for vector code, set up in
+     * gost_init(): entry (16 * p + x) is the S-box of byte p of a 32-bit word
+     * for nibble x, s_lo for the low nibble (result in bits 0..3), s_hi for
+     * the high nibble (result in bits 4..7).
+     */
+    byte s_lo[64];
+    byte s_hi[64];
 } gost_ctx;
 /*
  * Note: encrypt and decrypt expect full blocks--padding blocks is caller's
@@ -69,6 +89,8 @@ void gost_key(gost_ctx * c, const byte * k);
 void gost_key_nomask(gost_ctx * c, const byte * k);
 /* Set key into context */
 void magma_key(gost_ctx * c, const byte * k);
+/* 1 if k is the current key of c, constant time */
+GOST_INTERNAL int magma_key_equal(const gost_ctx * c, const byte * k);
 /* Set master 256-bit key to be used in TLSTREE calculation into context */
 void magma_master_key(gost_ctx *c, const byte *k);
 /* Get key from context */
@@ -78,6 +100,13 @@ void gost_init(gost_ctx * c, const gost_subst_block * b);
 /* Clean up context */
 void gost_destroy(gost_ctx * c);
 /* Intermediate function used for calculate hash */
+/*
+ * Encrypt 4 blocks (32 bytes) with 4 different keys (4 x 32 bytes, without
+ * masking), the same as 4 calls of gost_enc_with_key() but faster: the
+ * blocks are processed in parallel. Does not change the key in c.
+ */
+GOST_INTERNAL void gost_enc4_with_keys(gost_ctx * c, const byte * keys, const byte * in,
+                         byte * out);
 void gost_enc_with_key(gost_ctx *, byte * key, byte * inblock,
                        byte * outblock);
 /* Compute MAC of given length in bits from data */

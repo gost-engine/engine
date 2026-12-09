@@ -48,6 +48,15 @@ to set install path, like this:
 Also instead of `cmake --build` tool you can just open `gost-engine.sln`
 in Visual Studio, select configuration and call `Build Solution` manually.
 
+On x86-64, faster code for CPUs with AVX2 or AVX-512 (and GFNI,
+PCLMULQDQ, VPCLMULQDQ, IFMA, AVX-IFMA, FMA) can be built; it is off by
+default and selected at run time by the features of the CPU:
+
+    $ cmake -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON ..
+
+See [arch/README.md](arch/README.md) for the details and the
+`GOST_CPUCAP` environment variable.
+
 Instructions how to build OpenSSL 1.1.0 with Microsoft Visual Studio
 you can find [there](https://gist.github.com/terrillmoore/995421ea6171a9aa50552f6aa4be0998).
 

@@ -56,6 +56,72 @@ endif()
 
 add_compile_definitions(HAVE_ENGINE=$<BOOL:${HAVE_ENGINE_API}>)
 
+# Architecture-specific code (arch/<arch>/), selected at run time by the
+# CPU features of gost_cpucap.c. arch/<arch>/<arch>.cmake defines
+# GOST_HW_<ARCH>, its options and these lists of files:
+#   GOST_ARCH_CPUCAP_FILES   CPU feature detection, gost_cpucap_<arch>()
+#   GOST_ARCH_89_FILES       GOST 28147-89 / Magma (gost89_hw.h)
+#   GOST_ARCH_HASH_FILES     GOST R 34.11-94 (gosthash_hw.h)
+#   GOST_ARCH_HASH_2012_FILES GOST R 34.11-2012 (gosthash2012_hw.h)
+#   GOST_ARCH_CORE_FILES     Kuznyechik (gost_grasshopper_hw.h), MGM
+#                            (gost_mgm_gf_hw.h)
+#   GOST_ARCH_ECP_FILES      replacements of the ECCKiila files ecp_id_*.c,
+#                            which include them unchanged
+#   GOST_ARCH_SIMD_FILES, GOST_ARCH_SIMD_AVX512_FILES
+#                            files with vector code (register clearing)
+# Without them only the generic code is built.
+foreach(l CPUCAP 89 HASH HASH_2012 CORE ECP SIMD SIMD_AVX512)
+  set(GOST_ARCH_${l}_FILES)
+endforeach()
+
+# Clearing of the registers on return from the vector code
+# (gost_simd_wipe.h), as OpenSSL's assembly modules do; tail calls would
+# skip the clearing. Off by default.
+option(GOST_SIMD_WIPE_REGS "Clear the registers on return from the SIMD code" OFF)
+if(GOST_SIMD_WIPE_REGS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_definitions(GOST_SIMD_WIPE_REGS)
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  include(arch/x86_64/x86_64.cmake)
+endif()
+
+# the architecture-specific files include the generic headers
+set_property(SOURCE ${GOST_ARCH_CPUCAP_FILES} ${GOST_ARCH_89_FILES}
+  ${GOST_ARCH_HASH_FILES} ${GOST_ARCH_HASH_2012_FILES} ${GOST_ARCH_CORE_FILES}
+  ${GOST_ARCH_ECP_FILES} APPEND PROPERTY INCLUDE_DIRECTORIES
+  ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(GOST_SIMD_WIPE_REGS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag("-fno-optimize-sibling-calls" HAVE_C_NO_SIBLING_CALLS)
+  if(HAVE_C_NO_SIBLING_CALLS)
+    set_property(SOURCE ${GOST_ARCH_SIMD_FILES} gost_mgm_gf.c gost_ec_modinv.c
+      gosthash2012.c APPEND PROPERTY COMPILE_OPTIONS -fno-optimize-sibling-calls)
+  endif()
+endif()
+
+# Elliptic curves: the ECCKiila files ecp_id_*.c as they are, or the
+# architecture-specific files which include them unchanged
+set(GOST_ECP_ECCKIILA_FILES
+  ecp_id_GostR3410_2001_CryptoPro_A_ParamSet.c
+  ecp_id_GostR3410_2001_CryptoPro_B_ParamSet.c
+  ecp_id_GostR3410_2001_CryptoPro_C_ParamSet.c
+  ecp_id_GostR3410_2001_TestParamSet.c
+  ecp_id_tc26_gost_3410_2012_256_paramSetA.c
+  ecp_id_tc26_gost_3410_2012_512_paramSetA.c
+  ecp_id_tc26_gost_3410_2012_512_paramSetB.c
+  ecp_id_tc26_gost_3410_2012_512_paramSetC.c)
+if(GOST_ARCH_ECP_FILES)
+  set_source_files_properties(${GOST_ECP_ECCKIILA_FILES} PROPERTIES
+    HEADER_FILE_ONLY TRUE)
+  add_compile_definitions(GOST_ECP_HW)
+  set(GOST_ECP_SOURCE_FILES ${GOST_ARCH_ECP_FILES} ${GOST_ECP_ECCKIILA_FILES})
+else()
+  set(GOST_ECP_SOURCE_FILES ${GOST_ECP_ECCKIILA_FILES})
+endif()
+
 if (CMAKE_C_COMPILER_ID MATCHES "Clang")
   set(CMAKE_C_FLAGS_RELEASE -O2)
   set(CMAKE_C_FLAGS_DEBUG "-O0 -ggdb")
@@ -149,11 +215,17 @@ endif()
 set(GOST_89_SOURCE_FILES
         gost89.c
         gost89.h
+        gost89_hw.c
+        gost89_hw.h
+        ${GOST_ARCH_89_FILES}
         )
 
 set(GOST_HASH_SOURCE_FILES
         gosthash.c
         gosthash.h
+        gosthash_hw.c
+        gosthash_hw.h
+        ${GOST_ARCH_HASH_FILES}
         )
 
 set(GOST_HASH_2012_SOURCE_FILES
@@ -163,6 +235,8 @@ set(GOST_HASH_2012_SOURCE_FILES
         gosthash2012_precalc.h
         gosthash2012_ref.h
         gosthash2012_sse2.h
+        gosthash2012_hw.h
+        ${GOST_ARCH_HASH_2012_FILES}
         )
 
 set(GOST_TLS12_ADDITIONAL_SOURCE_FILES
@@ -175,6 +249,8 @@ set(GOST_GRASSHOPPER_SOURCE_FILES
         gost_grasshopper.h
         gost_grasshopper_core.h
         gost_grasshopper_core.c
+        gost_grasshopper_hw.c
+        gost_grasshopper_hw.h
         gost_grasshopper_defines.h
         gost_grasshopper_defines.c
         gost_grasshopper_math.h
@@ -202,6 +278,10 @@ set(GOST_CORE_SOURCE_FILES
         gost_omac.c
         gost_omac_acpkm.c
         gost_gost2015.c
+        gost_mgm_gf.c
+        gost_mgm_gf.h
+        gost_mgm_gf_hw.h
+        ${GOST_ARCH_CORE_FILES}
         gost_lcl.h
         gost_params.c
         gost_keyexpimp.c
@@ -213,14 +293,13 @@ set(GOST_CORE_SOURCE_FILES
 set(GOST_EC_SOURCE_FILES
         gost_ec_keyx.c
         gost_ec_sign.c
-        ecp_id_GostR3410_2001_CryptoPro_A_ParamSet.c
-        ecp_id_GostR3410_2001_CryptoPro_B_ParamSet.c
-        ecp_id_GostR3410_2001_CryptoPro_C_ParamSet.c
-        ecp_id_GostR3410_2001_TestParamSet.c
-        ecp_id_tc26_gost_3410_2012_256_paramSetA.c
-        ecp_id_tc26_gost_3410_2012_512_paramSetA.c
-        ecp_id_tc26_gost_3410_2012_512_paramSetB.c
-        ecp_id_tc26_gost_3410_2012_512_paramSetC.c
+        gost_ec_modinv.c
+        gost_ec_modinv.h
+        gost_value_barrier.h
+        gost_visibility.h
+        gost_ecp_hw.h
+        gost_simd_wipe.h
+        ${GOST_ECP_SOURCE_FILES}
         )
 
 set (GOST_OMAC_SOURCE_FILES
@@ -235,25 +314,30 @@ set(GOST_LIB_SOURCE_FILES
         ${GOST_OMAC_SOURCE_FILES}
         )
 
+# CPU features for the architecture-specific code of the libraries below
+add_library(gost_cpucap STATIC gost_cpucap.c gost_cpucap.h ${GOST_ARCH_CPUCAP_FILES})
+set_target_properties(gost_cpucap PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(gost_cpucap PRIVATE OpenSSL::Crypto)
+
 add_library(gost89 STATIC ${GOST_89_SOURCE_FILES})
 set_target_properties(gost89 PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gost89 PRIVATE OpenSSL::Crypto)
+target_link_libraries(gost89 PRIVATE OpenSSL::Crypto gost_cpucap)
 
 add_library(gosthash STATIC ${GOST_HASH_SOURCE_FILES})
 set_target_properties(gosthash PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gosthash PRIVATE OpenSSL::Crypto gost89)
+target_link_libraries(gosthash PRIVATE OpenSSL::Crypto gost89 gost_cpucap)
 
 add_library(gosthash2012 STATIC ${GOST_HASH_2012_SOURCE_FILES})
 set_target_properties(gosthash2012 PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gosthash2012 PRIVATE OpenSSL::Crypto)
+target_link_libraries(gosthash2012 PRIVATE OpenSSL::Crypto gost_cpucap)
 
 add_library(gosttls12additional STATIC ${GOST_TLS12_ADDITIONAL_SOURCE_FILES})
 set_target_properties(gosttls12additional PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gosttls12additional PRIVATE OpenSSL::Crypto gost_err)
+target_link_libraries(gosttls12additional PRIVATE OpenSSL::Crypto gost_err gosthash2012)
 
 add_library(gost_core STATIC ${GOST_LIB_SOURCE_FILES})
 set_target_properties(gost_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gost_core PRIVATE OpenSSL::Crypto gost89 gosthash gosthash2012 gosttls12additional)
+target_link_libraries(gost_core PRIVATE OpenSSL::Crypto gost89 gosthash gosthash2012 gosttls12additional gost_cpucap)
 
 add_library(gost_core_additional_for_unittests STATIC gost_cipher_ctx.c)
 set_target_properties(gost_core_additional_for_unittests PROPERTIES POSITION_INDEPENDENT_CODE ON)

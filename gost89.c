@@ -11,6 +11,7 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include "gost89.h"
+#include "gost89_hw.h"
 /*-
    Substitution blocks from RFC 4357
 
@@ -263,6 +264,16 @@ void kboxinit(gost_ctx * c, const gost_subst_block * b)
         c->k21[i] = b->k2[i >> 4] << 4 | b->k1[i & 15];
 
     }
+    for (i = 0; i < 16; i++) {
+        c->s_lo[i] = b->k1[i];
+        c->s_lo[16 + i] = b->k3[i];
+        c->s_lo[32 + i] = b->k5[i];
+        c->s_lo[48 + i] = b->k7[i];
+        c->s_hi[i] = b->k2[i] << 4;
+        c->s_hi[16 + i] = b->k4[i] << 4;
+        c->s_hi[32 + i] = b->k6[i] << 4;
+        c->s_hi[48 + i] = b->k8[i] << 4;
+    }
 }
 
 /* Part of GOST 28147 algorithm moved into separate function */
@@ -493,6 +504,12 @@ void magmadecrypt(gost_ctx * c, const byte * in, byte * out)
 void gost_enc(gost_ctx * c, const byte * clear, byte * cipher, int blocks)
 {
     int i;
+    const GOST89_HW *hw = gost89_hw();
+
+    if (hw != NULL && blocks > 0 && (size_t)blocks >= hw->min_blocks) {
+        hw->gost_enc(c, clear, cipher, blocks);
+        return;
+    }
     for (i = 0; i < blocks; i++) {
         gostcrypt(c, clear, cipher);
         clear += 8;
@@ -504,6 +521,12 @@ void gost_enc(gost_ctx * c, const byte * clear, byte * cipher, int blocks)
 void gost_dec(gost_ctx * c, const byte * cipher, byte * clear, int blocks)
 {
     int i;
+    const GOST89_HW *hw = gost89_hw();
+
+    if (hw != NULL && blocks > 0 && (size_t)blocks >= hw->min_blocks) {
+        hw->gost_dec(c, cipher, clear, blocks);
+        return;
+    }
     for (i = 0; i < blocks; i++) {
         gostdecrypt(c, cipher, clear);
         clear += 8;
@@ -548,6 +571,82 @@ void gost_dec_cfb(gost_ctx * ctx, const byte * iv, const byte * cipher,
 }
 
 /* Encrypts one block using specified key */
+/* Key order of 32 rounds of encryption */
+static const unsigned char gost_enc_schedule[32] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7,
+    0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 0
+};
+
+void gost_enc4_with_keys(gost_ctx * c, const byte * keys, const byte * in,
+                         byte * out)
+{
+    word32 k[4][8], n1[4], n2[4], a0, a1, a2, a3, b0, b1, b2, b3;
+    int b, i;
+    const GOST89_HW *hw = gost89_hw();
+
+    if (hw != NULL && hw->enc4 != NULL) {
+        hw->enc4(c, keys, in, out);
+        return;
+    }
+    for (b = 0; b < 4; b++) {
+        const byte *p = in + 8 * b;
+
+        for (i = 0; i < 8; i++) {
+            const byte *q = keys + 32 * b + 4 * i;
+
+            k[b][i] = q[0] | (q[1] << 8) | (q[2] << 16) | ((word32) q[3] << 24);
+        }
+        n1[b] = p[0] | (p[1] << 8) | (p[2] << 16) | ((word32) p[3] << 24);
+        n2[b] = p[4] | (p[5] << 8) | (p[6] << 16) | ((word32) p[7] << 24);
+    }
+    /*
+     * One encryption is limited by the latency of a round, 4 independent
+     * ones are interleaved round by round (unrolled by hand, so that the
+     * halves stay in registers)
+     */
+    a0 = n1[0];
+    a1 = n1[1];
+    a2 = n1[2];
+    a3 = n1[3];
+    b0 = n2[0];
+    b1 = n2[1];
+    b2 = n2[2];
+    b3 = n2[3];
+    for (i = 0; i < 32; i += 2) {
+        int ka = gost_enc_schedule[i], kb = gost_enc_schedule[i + 1];
+
+        b0 ^= f(c, a0 + k[0][ka]);
+        b1 ^= f(c, a1 + k[1][ka]);
+        b2 ^= f(c, a2 + k[2][ka]);
+        b3 ^= f(c, a3 + k[3][ka]);
+        a0 ^= f(c, b0 + k[0][kb]);
+        a1 ^= f(c, b1 + k[1][kb]);
+        a2 ^= f(c, b2 + k[2][kb]);
+        a3 ^= f(c, b3 + k[3][kb]);
+    }
+    n1[0] = a0;
+    n1[1] = a1;
+    n1[2] = a2;
+    n1[3] = a3;
+    n2[0] = b0;
+    n2[1] = b1;
+    n2[2] = b2;
+    n2[3] = b3;
+    for (b = 0; b < 4; b++) {
+        byte *p = out + 8 * b;
+
+        p[0] = (byte)n2[b];
+        p[1] = (byte)(n2[b] >> 8);
+        p[2] = (byte)(n2[b] >> 16);
+        p[3] = (byte)(n2[b] >> 24);
+        p[4] = (byte)n1[b];
+        p[5] = (byte)(n1[b] >> 8);
+        p[6] = (byte)(n1[b] >> 16);
+        p[7] = (byte)(n1[b] >> 24);
+    }
+    OPENSSL_cleanse(k, sizeof(k));
+}
+
 void gost_enc_with_key(gost_ctx * c, byte * key, byte * inblock,
                        byte * outblock)
 {
@@ -565,10 +664,35 @@ static void gost_key_impl(gost_ctx * c, const byte * k)
     }
 }
 
+/* gost_init() state: the pool is not filled yet */
+#define GOST_MASK_FRESH (GOST_MASK_POOL + 1)
+
+/*
+ * Take a new random key mask from the pool, refill it when empty. The first
+ * key after gost_init() takes a single mask from RAND, so that setting up a
+ * context for a short message costs as much as before the pool.
+ */
+static void gost_new_mask(gost_ctx * c)
+{
+    if (c->mask_left == GOST_MASK_FRESH) {
+        RAND_priv_bytes((unsigned char *)c->mask, sizeof(c->mask));
+        c->mask_left = 0;
+        return;
+    }
+    if (c->mask_left == 0 || c->mask_left > GOST_MASK_POOL) {
+        RAND_priv_bytes((unsigned char *)c->mask_pool, sizeof(c->mask_pool));
+        c->mask_left = GOST_MASK_POOL;
+    }
+    c->mask_left--;
+    memcpy(c->mask, c->mask_pool + 8 * c->mask_left, sizeof(c->mask));
+    /* a used mask is not kept in the pool */
+    OPENSSL_cleanse(c->mask_pool + 8 * c->mask_left, sizeof(c->mask));
+}
+
 /* Set 256 bit gost89 key into context */
 void gost_key(gost_ctx * c, const byte * k)
 {
-    RAND_priv_bytes((unsigned char *)c->mask, sizeof(c->mask));
+    gost_new_mask(c);
     gost_key_impl(c, k);
 }
 
@@ -579,11 +703,26 @@ void gost_key_nomask(gost_ctx * c, const byte * k)
     gost_key_impl(c, k);
 }
 
+/*
+ * 1 if k is the key set by magma_key() (or changed by key meshing), compared
+ * in constant time
+ */
+int magma_key_equal(const gost_ctx * c, const byte * k)
+{
+    word32 diff = 0;
+    int i, j;
+
+    for (i = 0, j = 0; i < 8; ++i, j += 4)
+        diff |= (c->key[i] + c->mask[i])
+            ^ (k[j + 3] | (k[j + 2] << 8) | (k[j + 1] << 16) | ((word32) k[j] << 24));
+    return ((diff | (0 - diff)) >> 31) ^ 1;
+}
+
 /* Set 256 bit Magma key into context */
 void magma_key(gost_ctx * c, const byte * k)
 {
     int i, j;
-    RAND_priv_bytes((unsigned char *)c->mask, sizeof(c->mask));
+    gost_new_mask(c);
     for (i = 0, j = 0; i < 8; ++i, j += 4) {
         c->key[i] =
             (k[j + 3] | (k[j + 2] << 8) | (k[j + 1] << 16) | ((word32) k[j] <<
@@ -626,6 +765,7 @@ void gost_init(gost_ctx * c, const gost_subst_block * b)
         b = &GostR3411_94_TestParamSet;
     }
     kboxinit(c, b);
+    c->mask_left = GOST_MASK_FRESH;
 }
 
 /* Cleans up key from context */
@@ -634,6 +774,8 @@ void gost_destroy(gost_ctx * c)
     OPENSSL_cleanse(c->master_key, sizeof(c->master_key));
     OPENSSL_cleanse(c->key, sizeof(c->key));
     OPENSSL_cleanse(c->mask, sizeof(c->mask));
+    OPENSSL_cleanse(c->mask_pool, sizeof(c->mask_pool));
+    c->mask_left = 0;
 }
 
 /*
@@ -769,6 +911,12 @@ void acpkm_magma_key_meshing(gost_ctx * ctx)
 {
     unsigned char newkey[32];
     int i;
+    const GOST89_HW *hw = gost89_hw();
+
+    /* it runs every section, worth it for 4 blocks if the code allows */
+    if (hw != NULL && 4 >= hw->min_blocks)
+        hw->magma_enc(ctx, ACPKM_D_const, newkey, 4);
+    else
     for (i = 0; i < 4; i++) {
         magmacrypt(ctx, ACPKM_D_const + 8 * i, newkey + 8 * i);
     }

@@ -38,6 +38,7 @@ typedef struct {
     unsigned char kdf_seed[8];
 		unsigned char tag[16];
 		EVP_MD_CTX *omac_ctx;
+    gost_tlstree_cache tlstree;     // TLSTREE keys of the CTR mode
 } gost_grasshopper_cipher_ctx_ctr;
 
 static void gost_grasshopper_cipher_key(gost_grasshopper_cipher_ctx* c, const uint8_t* k);

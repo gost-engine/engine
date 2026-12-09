@@ -1,0 +1,142 @@
+name: CI (CPU variants)
+
+# Test coverage of every architecture-specific code path (arch/README.md),
+# whatever CPU the runner has:
+#  - cpucap-levels: the runner's CPU, with its features masked by
+#    GOST_CPUCAP down to the generic code;
+#  - build-variants: builds without (some of) the x86-64 code, with register
+#    clearing, and the generic code on Linux aarch64;
+#  - sde: the AVX2, GFNI, AVX-512, VPCLMULQDQ, IFMA, AVX-IFMA and FMA code
+#    on CPUs emulated by Intel SDE, each checked to select the expected code (test_hw), so a
+#    path cannot be skipped unnoticed.
+
+on:
+    push:
+    pull_request:
+    workflow_dispatch:
+
+env:
+    OPENSSL_BRANCH: openssl-3.6.0
+    USE_RPATH: yes
+    PATCH_OPENSSL: 1
+    GOST_PROVIDER_ENABLE_ONLINE_TESTS: 0
+    GOST_SKIP_TCL_TESTS: 1
+    # Intel Software Development Emulator
+    SDE_VERSION: 10.8.0-2026-03-15
+    SDE_URL: https://downloadmirror.intel.com/915934/sde-external-10.8.0-2026-03-15-lin.tar.xz
+    # SHA-256 of the archive, checked before it is used
+    SDE_SHA256: 50b320cd226acef7a491f5b321fc1be3c3c7984f9e27a456e64894b5b0979dd3
+
+jobs:
+    cpucap-levels:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                cc: [gcc, clang]
+        env:
+            CC: ${{ matrix.cc }}
+            # generic, PCLMULQDQ, AVX2, + GFNI and VPCLMULQDQ, AVX-512
+            # without VBMI and IFMA, AVX-512 without IFMA, AVX2 with FMA
+            # (the FMA elliptic curve code), AVX-512 with FMA without IFMA
+            # (and unmasked)
+            GOST_CPUCAP_LEVELS: "0 3 7 1f e7 1ff 807 9ff"
+            # the architecture-specific code is off by default
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: true
+            - name: CPU
+              run: grep -m1 'model name' /proc/cpuinfo; grep -m1 '^flags' /proc/cpuinfo
+            - run: .github/before_script.sh
+            - run: .github/script.sh
+
+    build-variants:
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: generic
+                      os: ubuntu-latest
+                      cmake: -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=OFF
+                      expect: magma=generic kuznyechik=generic mgm=generic streebog=generic gost94=generic ec=generic
+                    - name: no-avx512
+                      os: ubuntu-latest
+                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=OFF
+                    - name: no-avx2
+                      os: ubuntu-latest
+                      cmake: -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=ON
+                    - name: wipe-regs
+                      os: ubuntu-latest
+                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON -DGOST_SIMD_WIPE_REGS=ON
+                    - name: aarch64
+                      os: ubuntu-24.04-arm
+                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
+                      expect: magma=generic kuznyechik=generic mgm=generic streebog=generic gost94=generic ec=generic
+        name: build-variants (${{ matrix.name }})
+        env:
+            GOST_CMAKE_ARGS: ${{ matrix.cmake }}
+            GOST_TEST_HW_EXPECT: ${{ matrix.expect }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: true
+            - run: .github/before_script.sh
+            - run: .github/script.sh
+
+    sde:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    # Haswell: AVX2, FMA, PCLMULQDQ
+                    - cpu: hsw
+                      expect: magma=avx2 kuznyechik=avx2 mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
+                    # Alder Lake: + GFNI, VPCLMULQDQ, no AVX-512
+                    - cpu: adl
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
+                    # Arrow Lake and Sierra Forest (E-cores only): + AVX-IFMA,
+                    # no AVX-512
+                    - cpu: arl
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx-ifma
+                    - cpu: srf
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx-ifma
+                    # Skylake-SP: AVX-512 F, BW, VL without VBMI, GFNI, IFMA
+                    - cpu: skx
+                      expect: magma=avx2 kuznyechik=avx2 mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
+                    # Ice Lake: AVX-512 with VBMI, IFMA, GFNI, VPCLMULQDQ
+                    - cpu: icl
+                      expect: magma=avx512 kuznyechik=avx512 mgm=avx512 streebog=avx512 gost94=avx2 ec=avx512-ifma
+                    # Sapphire Rapids
+                    - cpu: spr
+                      expect: magma=avx512 kuznyechik=avx512 mgm=avx512 streebog=avx512 gost94=avx2 ec=avx512-ifma
+        name: sde (${{ matrix.cpu }})
+        env:
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
+            GOST_TEST_HW_EXPECT: ${{ matrix.expect }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  submodules: true
+            - uses: actions/cache@v4
+              id: sde-cache
+              with:
+                  path: ~/sde
+                  key: sde-${{ env.SDE_VERSION }}-${{ env.SDE_SHA256 }}
+            - name: Install Intel SDE
+              if: steps.sde-cache.outputs.cache-hit != 'true'
+              run: |
+                  curl -fsSL -o sde.tar.xz "$SDE_URL"
+                  echo "$SDE_SHA256  sde.tar.xz" | sha256sum -c -
+                  mkdir -p ~/sde
+                  tar -xJf sde.tar.xz -C ~/sde --strip-components=1
+                  rm sde.tar.xz
+            - name: Emulated CPU
+              run: |
+                  ~/sde/sde64 -${{ matrix.cpu }} -- grep -m1 '^flags' /proc/cpuinfo || true
+                  echo "GOST_TEST_LAUNCHER=$HOME/sde/sde64;-${{ matrix.cpu }};--" >> "$GITHUB_ENV"
+            - run: .github/before_script.sh
+            - run: .github/script.sh

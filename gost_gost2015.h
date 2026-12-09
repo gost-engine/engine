@@ -31,6 +31,10 @@
 
 typedef void (*mul128_f) (uint64_t *result, uint64_t *arg1, uint64_t *arg2);
 
+/* Encryption of several blocks, in and out may be the same buffer */
+typedef void (*mgm_blocks_f) (const unsigned char *in, unsigned char *out,
+                              size_t blocks, void *key);
+
 typedef struct {
     union {
         uint64_t u[2];
@@ -40,6 +44,7 @@ typedef struct {
 
     unsigned int mres, ares;
     block128_f block;
+    mgm_blocks_f blocks;
     mul128_f mul_gf;
     int blocklen;
     void *key;
@@ -57,6 +62,7 @@ typedef struct {
     int ivlen;
     int taglen;
     int tlstree_mode;
+    gost_tlstree_cache tlstree;     /* cleared whenever the key is set */
 } gost_mgm_ctx;
 
 int gost2015_final_call(GOST_cipher_ctx *ctx, EVP_MD_CTX *omac_ctx,
@@ -85,7 +91,7 @@ int init_zero_kdf_seed(unsigned char *kdf_seed);
 /* enc/dec mgm mode */
 
 void gost_mgm128_init(mgm128_context *ctx, void *key, block128_f block,
-					  mul128_f mul_gf, int blen);
+					  mgm_blocks_f blocks, mul128_f mul_gf, int blen);
 
 int gost_mgm128_setiv(mgm128_context *ctx, const unsigned char *iv, size_t len);
 

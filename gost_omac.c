@@ -30,13 +30,67 @@ typedef struct omac_ctx {
  * */
     unsigned char key[32];
 /*
- * TODO
- * TLSTREE intermediate values should be recalculated only when 
- * C_i & (seq_no+1) != C_i & (seq_no)
- * so somewhen we will store C_i & (seq_no) in this structure 
- * to avoid redundant hash calculations.
+ * TLSTREE intermediate values are recalculated only when
+ * C_i & (seq_no+1) != C_i & (seq_no). libssl copies the MAC context for
+ * every record and diversifies the key of the copy, so the cache is shared
+ * by a context and its copies.
  * */
+    struct omac_tlstree_st *tlstree;
 } OMAC_CTX;
+
+/*
+ * TLSTREE state shared by a MAC context and its copies: the cache of the
+ * derived keys and a CMAC context keyed with the current derived key (fresh
+ * state), which is copied instead of fetching the cipher and expanding the
+ * key for every record. Protected by lock, freed with the last reference.
+ */
+typedef struct omac_tlstree_st {
+    gost_tlstree_cache cache;
+    CMAC_CTX *keyed;
+    CRYPTO_RWLOCK *lock;
+    int refs;
+} OMAC_TLSTREE;
+
+static OMAC_TLSTREE *omac_tlstree_new(void)
+{
+    OMAC_TLSTREE *t = OPENSSL_zalloc(sizeof(*t));
+
+    if (t == NULL)
+        return NULL;
+    if ((t->lock = CRYPTO_THREAD_lock_new()) == NULL) {
+        OPENSSL_free(t);
+        return NULL;
+    }
+    t->refs = 1;
+    return t;
+}
+
+static void omac_tlstree_release(OMAC_TLSTREE *t)
+{
+    int refs;
+
+    if (t == NULL || !CRYPTO_THREAD_write_lock(t->lock))
+        return;
+    refs = --t->refs;
+    CRYPTO_THREAD_unlock(t->lock);
+    if (refs > 0)
+        return;
+    CMAC_CTX_free(t->keyed);
+    gost_tlstree_cache_clear(&t->cache);
+    CRYPTO_THREAD_lock_free(t->lock);
+    OPENSSL_free(t);
+}
+
+/* Forget the derived keys, the master key is being changed */
+static void omac_tlstree_reset(OMAC_TLSTREE *t)
+{
+    if (t == NULL || !CRYPTO_THREAD_write_lock(t->lock))
+        return;
+    CMAC_CTX_free(t->keyed);
+    t->keyed = NULL;
+    gost_tlstree_cache_clear(&t->cache);
+    CRYPTO_THREAD_unlock(t->lock);
+}
 
 #define MAX_GOST_OMAC_SIZE 16
 
@@ -47,6 +101,9 @@ static int omac_init(GOST_digest_ctx *ctx, const char *cipher_name)
         return 0;
     }
 
+    /* the context can be initialized again when a key is set */
+    CMAC_CTX_free(c->cmac_ctx);
+    omac_tlstree_release(c->tlstree);
     memset(c, 0, sizeof(OMAC_CTX));
     c->cipher_name = cipher_name;
     c->key_set = 0;
@@ -112,6 +169,16 @@ static int omac_imit_copy(GOST_digest_ctx *to, const GOST_digest_ctx *from)
         c_to->cipher_name = c_from->cipher_name;
         c_to->key_set = c_from->key_set;
         memcpy(c_to->key, c_from->key, 32);
+        if (c_to->tlstree != c_from->tlstree) {
+            omac_tlstree_release(c_to->tlstree);
+            c_to->tlstree = NULL;
+            if (c_from->tlstree != NULL
+                && CRYPTO_THREAD_write_lock(c_from->tlstree->lock)) {
+                c_from->tlstree->refs++;
+                CRYPTO_THREAD_unlock(c_from->tlstree->lock);
+                c_to->tlstree = c_from->tlstree;
+            }
+        }
     } else {
         return 0;
     }
@@ -138,6 +205,7 @@ static int omac_imit_cleanup(GOST_digest_ctx *ctx)
 
     if (c) {
         CMAC_CTX_free(c->cmac_ctx);
+        omac_tlstree_release(c->tlstree);
         memset(GOST_digest_ctx_data(ctx), 0, sizeof(OMAC_CTX));
     }
     return 1;
@@ -208,11 +276,21 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
                 ret = omac_key(c, cipher, key->key, 32);
                 if (ret > 0)
                     memcpy(c->key, key->key, 32);
+                /* the copies made for records share the TLSTREE state */
+                if (c->tlstree == NULL)
+                    c->tlstree = omac_tlstree_new();
+                else
+                    omac_tlstree_reset(c->tlstree);
                 goto set_key_end;
             } else if (arg == 32) {
                 ret = omac_key(c, cipher, ptr, 32);
                 if (ret > 0)
                     memcpy(c->key, ptr, 32);
+                /* the copies made for records share the TLSTREE state */
+                if (c->tlstree == NULL)
+                    c->tlstree = omac_tlstree_new();
+                else
+                    omac_tlstree_reset(c->tlstree);
                 goto set_key_end;
             }
             GOSTerr(GOST_F_OMAC_IMIT_CTRL, GOST_R_INVALID_MAC_KEY_SIZE);
@@ -249,37 +327,62 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
     case EVP_MD_CTRL_TLSTREE:
         {
             OMAC_CTX *c = GOST_digest_ctx_data(ctx);
-            if (c->key_set) {
-                unsigned char diversed_key[32];
-                int ret = 0;
-                switch (OBJ_txt2nid(c->cipher_name)) {
-                case NID_magma_cbc:
-                    ret = gost_tlstree_magma_cbc(c->key, diversed_key,
-                                                 (const unsigned char *)ptr,
-                                                 TLSTREE_MODE_NONE);
-                    break;
-                case NID_grasshopper_cbc:
-                    ret = gost_tlstree_grasshopper_cbc(c->key, diversed_key,
-                                                       (const unsigned char *)ptr,
-                                                       TLSTREE_MODE_NONE);
-                    break;
-                default:
-                    return 0;
-                }
-                if (!ret)
-                    return 0;
+            OMAC_TLSTREE *t;
+            gost_tlstree_cache local;
+            unsigned char diversed_key[32];
+            int ret, nid;
 
+            if (!c->key_set) {
+                GOSTerr(GOST_F_OMAC_IMIT_CTRL, GOST_R_BAD_ORDER);
+                return 0;
+            }
+            nid = OBJ_txt2nid(c->cipher_name);
+            if (nid != NID_magma_cbc && nid != NID_grasshopper_cbc)
+                return 0;
+
+            /* without the shared state the keys are derived every time */
+            t = c->tlstree;
+            if (t != NULL && !CRYPTO_THREAD_write_lock(t->lock))
+                t = NULL;
+            memset(&local, 0, sizeof(local));
+
+            if (nid == NID_magma_cbc)
+                ret = gost_tlstree_magma_cbc_cached(t != NULL ? &t->cache : &local,
+                                                    c->key, diversed_key,
+                                                    (const unsigned char *)ptr,
+                                                    TLSTREE_MODE_NONE);
+            else
+                ret = gost_tlstree_grasshopper_cbc_cached(t != NULL ? &t->cache : &local,
+                                                          c->key, diversed_key,
+                                                          (const unsigned char *)ptr,
+                                                          TLSTREE_MODE_NONE);
+
+            if (ret == 2 && t != NULL && t->keyed != NULL) {
+                /* same key as for the previous record: copy the keyed CMAC */
+                if (c->cmac_ctx == NULL)
+                    c->cmac_ctx = CMAC_CTX_new();
+                ret = c->cmac_ctx != NULL && CMAC_CTX_copy(c->cmac_ctx, t->keyed);
+            } else if (ret) {
                 EVP_CIPHER *cipher;
+
+                ret = 0;
                 if ((cipher = (EVP_CIPHER *)EVP_get_cipherbyname(c->cipher_name))
                     || (cipher = EVP_CIPHER_fetch(NULL, c->cipher_name, NULL)))
                     ret = omac_key(c, cipher, diversed_key, 32);
                 EVP_CIPHER_free(cipher);
-                OPENSSL_cleanse(diversed_key, sizeof(diversed_key));
-
-                return ret;
+                if (ret > 0 && t != NULL) {
+                    if (t->keyed == NULL)
+                        t->keyed = CMAC_CTX_new();
+                    if (t->keyed != NULL && CMAC_CTX_copy(t->keyed, c->cmac_ctx))
+                        gost_tlstree_cache_installed(&t->cache);
+                }
             }
-            GOSTerr(GOST_F_OMAC_IMIT_CTRL, GOST_R_BAD_ORDER);
-            return 0;
+
+            if (t != NULL)
+                CRYPTO_THREAD_unlock(t->lock);
+            gost_tlstree_cache_clear(&local);
+            OPENSSL_cleanse(diversed_key, sizeof(diversed_key));
+            return ret > 0;
         }
 #endif
     default:
