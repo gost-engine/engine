@@ -60,13 +60,13 @@ static R3410_ec_params *gost_nid2params(int nid)
     return NULL;
 }
 
-static void subgroup_cache_clear(void);
+static void subgroup_cache_free(void);
 
 void free_cached_groups()
 {
     R3410_ec_params *params;
 
-    subgroup_cache_clear();
+    subgroup_cache_free();
 
     /* Search nid in 2012 paramset */
     params = R3410_2012_512_paramset;
@@ -338,6 +338,10 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
  * is decoded and again on every verification, and its result depends only
  * on the curve and the point. Entries are replaced in turn; a key not found
  * is checked again. Only public data is kept.
+ *
+ * The lock lives from init_cached_groups() (engine bind, provider init) to
+ * free_cached_groups() (engine destroy, provider teardown); without it the
+ * cache is not used.
  */
 #define SUBGROUP_CACHE_SIZE 16
 static struct {
@@ -347,19 +351,26 @@ static struct {
 } subgroup_cache[SUBGROUP_CACHE_SIZE];
 static unsigned int subgroup_cache_next;
 static CRYPTO_RWLOCK *subgroup_cache_lock;
-static CRYPTO_ONCE subgroup_cache_once = CRYPTO_ONCE_STATIC_INIT;
 
-static void subgroup_cache_init(void)
+void init_cached_groups(void)
 {
-    subgroup_cache_lock = CRYPTO_THREAD_lock_new();
+    if (subgroup_cache_lock == NULL)
+        subgroup_cache_lock = CRYPTO_THREAD_lock_new();
+}
+
+static void subgroup_cache_free(void)
+{
+    CRYPTO_THREAD_lock_free(subgroup_cache_lock);
+    subgroup_cache_lock = NULL;
+    memset(subgroup_cache, 0, sizeof(subgroup_cache));
+    subgroup_cache_next = 0;
 }
 
 static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
 {
     int i, found = 0;
 
-    if (!CRYPTO_THREAD_run_once(&subgroup_cache_once, subgroup_cache_init)
-        || subgroup_cache_lock == NULL
+    if (subgroup_cache_lock == NULL
         || !CRYPTO_THREAD_read_lock(subgroup_cache_lock))
         return 0;
     for (i = 0; i < SUBGROUP_CACHE_SIZE && !found; i++)
@@ -373,24 +384,13 @@ static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
 {
     unsigned int i;
 
-    if (!CRYPTO_THREAD_run_once(&subgroup_cache_once, subgroup_cache_init)
-        || subgroup_cache_lock == NULL
+    if (subgroup_cache_lock == NULL
         || !CRYPTO_THREAD_write_lock(subgroup_cache_lock))
         return;
     i = subgroup_cache_next++ % SUBGROUP_CACHE_SIZE;
     subgroup_cache[i].nid = nid;
     subgroup_cache[i].len = len;
     memcpy(subgroup_cache[i].pt, pt, len);
-    CRYPTO_THREAD_unlock(subgroup_cache_lock);
-}
-
-/* the lock stays for a later load of the engine or provider */
-static void subgroup_cache_clear(void)
-{
-    if (subgroup_cache_lock == NULL
-        || !CRYPTO_THREAD_write_lock(subgroup_cache_lock))
-        return;
-    memset(subgroup_cache, 0, sizeof(subgroup_cache));
     CRYPTO_THREAD_unlock(subgroup_cache_lock);
 }
 

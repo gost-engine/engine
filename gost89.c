@@ -252,6 +252,9 @@ const byte ACPKM_D_const[] = {
     0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F,
 };
 
+/* kboxinit() state: the pool of key masks is not filled yet */
+#define GOST_MASK_FRESH (GOST_MASK_POOL + 1)
+
 /* Initialization of gost_ctx subst blocks*/
 void kboxinit(gost_ctx * c, const gost_subst_block * b)
 {
@@ -274,6 +277,7 @@ void kboxinit(gost_ctx * c, const gost_subst_block * b)
         c->s_hi[32 + i] = b->k6[i] << 4;
         c->s_hi[48 + i] = b->k8[i] << 4;
     }
+    c->mask_left = GOST_MASK_FRESH;
 }
 
 /* Part of GOST 28147 algorithm moved into separate function */
@@ -664,12 +668,9 @@ static void gost_key_impl(gost_ctx * c, const byte * k)
     }
 }
 
-/* gost_init() state: the pool is not filled yet */
-#define GOST_MASK_FRESH (GOST_MASK_POOL + 1)
-
 /*
  * Take a new random key mask from the pool, refill it when empty. The first
- * key after gost_init() takes a single mask from RAND, so that setting up a
+ * key after kboxinit() takes a single mask from RAND, so that setting up a
  * context for a short message costs as much as before the pool.
  */
 static void gost_new_mask(gost_ctx * c)
@@ -765,7 +766,6 @@ void gost_init(gost_ctx * c, const gost_subst_block * b)
         b = &GostR3411_94_TestParamSet;
     }
     kboxinit(c, b);
-    c->mask_left = GOST_MASK_FRESH;
 }
 
 /* Cleans up key from context */

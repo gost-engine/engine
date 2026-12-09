@@ -200,6 +200,7 @@ int OSSL_provider_init(const OSSL_CORE_HANDLE *core,
         return 0;
     }
 
+    init_cached_groups();
     *out = provider_functions;
     return 1;
 }

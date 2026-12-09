@@ -64,6 +64,8 @@ typedef struct R3410_ec {
 extern R3410_ec_params R3410_2001_paramset[],
     *R3410_2012_256_paramset, R3410_2012_512_paramset[];
 
+GOST_INTERNAL
+void init_cached_groups(void);
 void free_cached_groups(void);
 
 const char *get_gost_engine_param(int param);
