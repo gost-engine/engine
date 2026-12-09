@@ -209,7 +209,7 @@ static GOST89_AVX2_INLINE void gost89_avx2_round(__m256i a0, __m256i a1,
                                                  const __m256i * thi2)
 {
     const __m256i mask = _mm256_set1_epi8(0x0f);
-    const __m256i bias = _mm256_set1_epi8((char)0x80);
+    const __m256i bias = _mm256_set1_epi8(-128);
     __m256i s0, s1, s2, s3, lo0, lo1, lo2, lo3, hi0, hi1, hi2, hi3, c, g, p;
 
     /* s = a + k modulo 2^32, c is carry mask */

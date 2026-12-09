@@ -13,40 +13,6 @@ extern "C" {
 #include "gost_grasshopper_defines.h"
 #include "gost_grasshopper_hw.h"
 
-static GRASSHOPPER_INLINE void grasshopper_l(grasshopper_w128_t* w) {
-    unsigned int j;
-    int i;
-
-    // 16 rounds
-    for (j = 0; j < sizeof(grasshopper_lvec) / sizeof(grasshopper_lvec[0]); j++) {
-        uint8_t x;
-
-        // An LFSR with 16 elements from GF(2^8)
-        x = w->b[15];    // since lvec[15] = 1
-
-        for (i = 14; i >= 0; i--) {
-            w->b[i + 1] = w->b[i];
-            x ^= grasshopper_galois_mul(w->b[i], grasshopper_lvec[i]);
-        }
-        w->b[0] = x;
-    }
-}
-
-static GRASSHOPPER_INLINE void grasshopper_l_inv(grasshopper_w128_t* w) {
-    unsigned int j;
-    int i;
-
-    // 16 rounds
-    for (j = 0; j < sizeof(grasshopper_lvec) / sizeof(grasshopper_lvec[0]); j++) {
-        uint8_t x = w->b[0];
-        for (i = 0; i < 15; i++) {
-            w->b[i] = w->b[i + 1];
-            x ^= grasshopper_galois_mul(w->b[i], grasshopper_lvec[i]);
-        }
-        w->b[15] = x;
-    }
-}
-
 // key setup
 
 // round constants of the key schedule: C[i - 1] = L(i), i = 1..32 in byte 15

@@ -288,7 +288,7 @@ static GOST_SIMD_WIPE void gosthash2012_avx512_g2(union uint512_u *h0,
                                    const union uint512_u *m1)
 {
     gosthash2012_avx512_lps_t c;
-    __m512i tr, H0, M0, K0, D0, H1, M1, K1, D1, C;
+    __m512i tr, H0, M0, K0, D0, H1, M1, K1, D1, Ci;
     int i;
 
     gosthash2012_avx512_lps_init(&c);
@@ -307,15 +307,15 @@ static GOST_SIMD_WIPE void gosthash2012_avx512_g2(union uint512_u *h0,
     D0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, M0), &c);
     D1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, M1), &c);
     for (i = 0; i < 11; i++) {
-        C = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[i]);
-        K0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, C), &c);
-        K1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, C), &c);
+        Ci = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[i]);
+        K0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, Ci), &c);
+        K1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, Ci), &c);
         D0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, D0), &c);
         D1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, D1), &c);
     }
-    C = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[11]);
-    K0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, C), &c);
-    K1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, C), &c);
+    Ci = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[11]);
+    K0 = gosthash2012_avx512_lps(_mm512_xor_si512(K0, Ci), &c);
+    K1 = gosthash2012_avx512_lps(_mm512_xor_si512(K1, Ci), &c);
     D0 = _mm512_ternarylogic_epi64(K0, D0, _mm512_xor_si512(H0, M0), 0x96);
     D1 = _mm512_ternarylogic_epi64(K1, D1, _mm512_xor_si512(H1, M1), 0x96);
     _mm512_storeu_si512((void *)h0, _mm512_permutexvar_epi8(tr, D0));

@@ -252,7 +252,7 @@ static GRASSHOPPER_INLINE __m256i grasshopper_avx2_row(const uint8_t* row) {
 
 GRASSHOPPER_AVX2_TARGET
 static GRASSHOPPER_INLINE __m256i grasshopper_avx2_sbox(__m256i x, const uint8_t table[16][32]) {
-    __m256i y = _mm256_xor_si256(x, _mm256_set1_epi8((char) 0x80));
+    __m256i y = _mm256_xor_si256(x, _mm256_set1_epi8(-128));
     __m256i r;
 
     r = _mm256_xor_si256(_mm256_shuffle_epi8(grasshopper_avx2_row(table[0]), x),
