@@ -15,6 +15,13 @@
  * gost2012_hash_block2() interleaves compressions of two messages.
  */
 #define KDF_HMAC_BLOCK 64
+/*
+ * The inner hash of HMAC is 32 bytes, as the contexts here are 256-bit;
+ * its buffers have room for the 64 bytes that gost2012_finish_hash() writes
+ * for a 512-bit context
+ */
+#define KDF_HASH_LEN 32
+#define KDF_HASH_BUF 64
 
 static void kdf_hmac_setup(gost2012_hash_ctx *inner, gost2012_hash_ctx *outer,
                            const unsigned char *key, size_t keylen)
@@ -62,7 +69,7 @@ static void kdf_two(unsigned char *out, const gost2012_hash_ctx *inner,
 {
     static const unsigned char zero = 0;
     gost2012_hash_ctx c0, c1;
-    unsigned char r0[4], r1[4], d0[32], d1[32];
+    unsigned char r0[4], r1[4], d0[KDF_HASH_BUF], d1[KDF_HASH_BUF];
 
     kdf_iteration(r0, m, i);
     kdf_iteration(r1, m, i + 1);
@@ -76,7 +83,7 @@ static void kdf_two(unsigned char *out, const gost2012_hash_ctx *inner,
     gost2012_finish_hash2(&c0, d0, &c1, d1);
     c0 = *outer;
     c1 = *outer;
-    gost2012_hash_block2(&c0, d0, &c1, d1, sizeof(d0));
+    gost2012_hash_block2(&c0, d0, &c1, d1, KDF_HASH_LEN);
     gost2012_finish_hash2(&c0, out, &c1, out + 32);
     OPENSSL_cleanse(&c0, sizeof(c0));
     OPENSSL_cleanse(&c1, sizeof(c1));
@@ -90,7 +97,7 @@ static void kdf_one(unsigned char *out, const gost2012_hash_ctx *inner,
 {
     static const unsigned char zero = 0;
     gost2012_hash_ctx c;
-    unsigned char r[4], d[32];
+    unsigned char r[4], d[KDF_HASH_BUF];
 
     kdf_iteration(r, m, i);
     c = *inner;
@@ -101,7 +108,7 @@ static void kdf_one(unsigned char *out, const gost2012_hash_ctx *inner,
     gost2012_hash_block(&c, m->len, m->len_len);
     gost2012_finish_hash(&c, d);
     c = *outer;
-    gost2012_hash_block(&c, d, sizeof(d));
+    gost2012_hash_block(&c, d, KDF_HASH_LEN);
     gost2012_finish_hash(&c, out);
     OPENSSL_cleanse(&c, sizeof(c));
     OPENSSL_cleanse(d, sizeof(d));
