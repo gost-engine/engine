@@ -395,6 +395,31 @@ static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
 }
 
 /*
+ * The subgroup check of the Edwards curves (cofactor 4) with the
+ * architecture-specific code (arch/<arch>/): 1 or 0, -1 when there is none
+ */
+static int point_in_subgroup_hw(const EC_GROUP *group, const EC_POINT *pub_key,
+                                int nid, BN_CTX *ctx)
+{
+#if defined(GOST_ECP_HW)
+    switch (nid) {
+    case NID_id_tc26_gost_3410_2012_256_paramSetA:
+        return point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(group,
+                                                                      pub_key, ctx);
+    case NID_id_tc26_gost_3410_2012_512_paramSetC:
+        return point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(group,
+                                                                      pub_key, ctx);
+    }
+#else
+    (void)group;
+    (void)pub_key;
+    (void)nid;
+    (void)ctx;
+#endif
+    return -1;
+}
+
+/*
  * Checks that q*pub_key is the point at infinity, i.e. that pub_key
  * belongs to the subgroup of order q.  For parameter sets with
  * cofactor 1 the check is trivially true and is skipped.
@@ -432,32 +457,18 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
         ok = 1;
         goto end;
     }
-    ok = -1;
-#if defined(GOST_ECP_HW)
-    /* the Edwards curves (cofactor 4), architecture-specific (arch/<arch>/) */
-    switch (nid) {
-    case NID_id_tc26_gost_3410_2012_256_paramSetA:
-        ok = point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(group,
-                                                                    pub_key, ctx);
-        break;
-    case NID_id_tc26_gost_3410_2012_512_paramSetC:
-        ok = point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(group,
-                                                                    pub_key, ctx);
-        break;
+    ok = point_in_subgroup_hw(group, pub_key, nid, ctx);
+    if (ok < 0) {
+        ok = 0;
+        order = BN_CTX_get(ctx);
+        check = EC_POINT_new(group);
+        if (order && check
+            && EC_GROUP_get_order(group, order, ctx)
+            && EC_POINT_mul(group, check, NULL, pub_key, order, ctx)
+            && EC_POINT_is_at_infinity(group, check))
+            ok = 1;
     }
-#endif
-    if (ok >= 0)
-        goto checked;
-    ok = 0;
-    order = BN_CTX_get(ctx);
-    check = EC_POINT_new(group);
-    if (order && check
-        && EC_GROUP_get_order(group, order, ctx)
-        && EC_POINT_mul(group, check, NULL, pub_key, order, ctx)
-        && EC_POINT_is_at_infinity(group, check))
-        ok = 1;
 
- checked:
     if (ok == 1 && len > 0)
         subgroup_cache_add(nid, pt, len);
  end:

@@ -14,6 +14,7 @@ jobs:
       USE_RPATH: yes
       PATCH_OPENSSL: 1
       GOST_PROVIDER_ENABLE_ONLINE_TESTS: 0
+      GOST_CMAKE_ARGS: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
 
     steps:
     - uses: actions/checkout@v2

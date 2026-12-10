@@ -98,6 +98,12 @@ int gost_modinv_init(gost_modinv_ctx *c, const unsigned char *m, size_t len)
     return 1;
 }
 
+/* the low 32 bits of x as a signed number */
+static inline int64_t low32_signed(uint64_t x)
+{
+    return (int64_t)((x & 0xFFFFFFFFu) ^ 0x80000000u) - 0x80000000;
+}
+
 /*
  * n divsteps (n <= 21) on the low 64 bits of *pf and *pg. eta is -delta
  * for the divsteps of the paper, -(delta + 1/2) for the "hddivsteps"
@@ -134,9 +140,9 @@ int64_t divsteps_n(int64_t eta, uint64_t *pf, uint64_t *pg, int n, int hd,
     }
     *pf = f;
     *pg = g;
-    m[0] = (int64_t)(fr << 32) >> 32;
+    m[0] = low32_signed(fr);
     m[1] = (int64_t)(fr - (uint64_t)m[0]) >> 32;
-    m[2] = (int64_t)(gr << 32) >> 32;
+    m[2] = low32_signed(gr);
     m[3] = (int64_t)(gr - (uint64_t)m[2]) >> 32;
     return eta;
 }
