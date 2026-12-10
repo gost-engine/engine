@@ -4,6 +4,7 @@
 #include <openssl/err.h>
 #include <openssl/bio.h>
 #include <openssl/pem.h>
+#include <openssl/crypto.h>
 
 static const char test_cert_pem[] =
     "-----BEGIN CERTIFICATE-----\n"
@@ -217,6 +218,13 @@ int main(void)
     char buf[256];
     size_t written = 0, readbytes = 0;
     int ret = 1;
+
+    /*
+     * Load OPENSSL_CONF from the environment (set by ctest harness),
+     * otherwise gostprov is never activated: the GOST TLS 1.3
+     * ciphersuites and the PEM key decoder both need it.
+     */
+    OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CONFIG, NULL);
 
     SSL_library_init();
     SSL_load_error_strings();
