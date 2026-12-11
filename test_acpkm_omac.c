@@ -18,6 +18,12 @@
  * Contents licensed under the terms of the OpenSSL license
  * See https://www.openssl.org/source/license.html for details
  */
+#ifdef _MSC_VER
+/* the program passes stdout to OpenSSL (ERR_print_errors_fp) */
+# pragma warning(push, 3)
+# include <openssl/applink.c>
+# pragma warning(pop)
+#endif
 #include <openssl/asn1.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -36,12 +42,13 @@
 
 static int failures;
 
+/* on a failure: report it and go to the cleanup at "err" */
 #define CHECK(e) do {                                                   \
         if (!(e)) {                                                     \
             printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #e);         \
             ERR_print_errors_fp(stdout);                                \
             failures++;                                                 \
-            return 0;                                                   \
+            goto err;                                                   \
         }                                                               \
     } while (0)
 
@@ -213,6 +220,7 @@ static int finish(EVP_CIPHER_CTX *ctx, int enc, const omac_kat *k,
 static int test_kat(const source *s, const omac_kat *k)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char tag[16];
     size_t i;
     int step;
@@ -234,13 +242,16 @@ static int test_kat(const source *s, const omac_kat *k)
             CHECK(finish(ctx, 0, k, tag));
             CHECK(memcmp(buf2, pt, n) == 0);
         }
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 static int test_in_place(const source *s, const omac_kat *k)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char tag[16];
 
     CHECK(ctx != NULL);
@@ -253,8 +264,10 @@ static int test_in_place(const source *s, const omac_kat *k)
     CHECK(run(ctx, buf, buf, PT_MAX, 1));
     CHECK(finish(ctx, 0, k, tag));
     CHECK(memcmp(buf, pt, PT_MAX) == 0);
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 /* a copy made in the middle of a message finishes it on its own */
@@ -263,6 +276,7 @@ static int test_copy(const source *s, const omac_kat *k)
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new(), *ctx2 = EVP_CIPHER_CTX_new();
     unsigned char tag[16], tag2[16];
     const size_t half = 100003;
+    int ret = 0;
 
     CHECK(ctx != NULL && ctx2 != NULL);
     CHECK(start(ctx, s, k, 1));
@@ -273,18 +287,23 @@ static int test_copy(const source *s, const omac_kat *k)
     /* the original is freed first: the copy keeps no reference to it */
     CHECK(finish(ctx, 1, k, tag));
     EVP_CIPHER_CTX_free(ctx);
+    ctx = NULL;
     CHECK(finish(ctx2, 1, k, tag2));
     CHECK(memcmp(tag, kat_tag(k, NLENS - 1), k->tag_len) == 0);
     CHECK(memcmp(tag2, tag, k->tag_len) == 0);
     CHECK(memcmp(buf2 + half, buf + half, PT_MAX - half) == 0);
+    ret = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
     EVP_CIPHER_CTX_free(ctx2);
-    return 1;
+    return ret;
 }
 
 /* new keys and new messages on one context: same answers, nothing leaks */
 static int test_reinit(const source *s, const omac_kat *k)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char tag[16], iv[8];
     int r;
 
@@ -302,13 +321,16 @@ static int test_reinit(const source *s, const omac_kat *k)
         /* a new message: the IV again, without the key */
         CHECK(EVP_EncryptInit_ex(ctx, NULL, NULL, NULL, iv));
     }
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 static int test_bad_tag(const source *s, const omac_kat *k)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char tag[16], dummy[16];
     int ol;
 
@@ -332,14 +354,17 @@ static int test_bad_tag(const source *s, const omac_kat *k)
                               tag) > 0);
     CHECK(!EVP_DecryptFinal_ex(ctx, dummy, &ol));
     ERR_clear_error();
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 /* data or the final call before a key is set: an error, not a crash */
 static int test_no_key(const source *s, const omac_kat *k)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char dummy[16];
     int ol;
 
@@ -349,8 +374,10 @@ static int test_no_key(const source *s, const omac_kat *k)
     CHECK(!EVP_EncryptUpdate(ctx, buf, &ol, pt, 16));
     CHECK(!EVP_EncryptFinal_ex(ctx, dummy, &ol));
     ERR_clear_error();
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 /*
@@ -405,6 +432,7 @@ static int a91_start(EVP_CIPHER_CTX *ctx, const source *s, int enc)
 static int test_a91(const source *s)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret = 0;
     unsigned char out[47], tag[8], dummy[16];
     int ol, fl;
 
@@ -436,8 +464,10 @@ static int test_a91(const source *s)
                               tag) > 0);
     CHECK(!EVP_DecryptFinal_ex(ctx, dummy, &fl));
     ERR_clear_error();
+    ret = 1;
+err:
     EVP_CIPHER_CTX_free(ctx);
-    return 1;
+    return ret;
 }
 
 static void test_source(const source *s, const omac_kat *k)
@@ -613,64 +643,75 @@ static CMS_ContentInfo *change_tag(CMS_ContentInfo *cms,
  * document does not print; the tag authenticates it), with a changed
  * ciphertext and with a changed tag (both rejected by the MAC).
  */
+static int cms_example_one(const char *dir, const char *title,
+                           const char *file, const char *recip,
+                           const char *originator, const unsigned char *tag,
+                           size_t tag_len, int change)
+{
+    CMS_ContentInfo *cms = read_pem(dir, file, 0);
+    EVP_PKEY *pkey = read_pem(dir, "recipient512_key.pem", 1);
+    X509 *rcert = read_pem(dir, recip, 2);
+    X509 *ocert = read_pem(dir, originator, 2);
+    BIO *out = BIO_new(BIO_s_mem());
+    const unsigned char *text = NULL;
+    long text_len = 0;
+    int ok, ret = 0;
+
+    CHECK(cms != NULL && pkey != NULL && out != NULL);
+    CHECK(recip == NULL || rcert != NULL);
+    CHECK(originator == NULL || ocert != NULL);
+    if (change == 1) {
+        ASN1_OCTET_STRING **ct = CMS_get0_content(cms);
+        unsigned char c[64];
+        int n;
+
+        CHECK(ct != NULL && *ct != NULL);
+        n = ASN1_STRING_length(*ct);
+        CHECK(n > 10 && n <= (int)sizeof(c));
+        memcpy(c, ASN1_STRING_get0_data(*ct), n);
+        c[10] ^= 0x80;
+        CHECK(ASN1_OCTET_STRING_set(*ct, c, n));
+    } else if (change == 2) {
+        CHECK((cms = change_tag(cms, tag, tag_len)) != NULL);
+    }
+    /* no random key on a failure to decrypt it, an error instead */
+    ok = CMS_decrypt(cms, NULL, NULL, NULL, NULL, CMS_DEBUG_DECRYPT)
+        && CMS_decrypt_set1_pkey_and_peer(cms, pkey, rcert, ocert)
+        && CMS_decrypt(cms, NULL, NULL, NULL, out, CMS_DEBUG_DECRYPT);
+    if (ok)
+        text_len = BIO_get_mem_data(out, (char **)&text);
+    printf("  cms      %-48s %s\n", change == 0 ? title
+           : change == 1 ? "  changed ciphertext" : "  changed tag",
+           change == 0 ? (ok && text_len == (long)sizeof(a7_pt)
+                          && memcmp(text, a7_pt, sizeof(a7_pt)) == 0
+                          ? "ok" : "FAILED")
+                       : (ok ? "FAILED (accepted)" : "ok (rejected)"));
+    if (change == 0)
+        CHECK(ok && text_len == (long)sizeof(a7_pt)
+              && memcmp(text, a7_pt, sizeof(a7_pt)) == 0);
+    else
+        CHECK(!ok);
+    ret = 1;
+err:
+    ERR_clear_error();
+    CMS_ContentInfo_free(cms);
+    EVP_PKEY_free(pkey);
+    X509_free(rcert);
+    X509_free(ocert);
+    BIO_free(out);
+    return ret;
+}
+
 static int cms_example(const char *dir, const char *title, const char *file,
                        const char *recip, const char *originator,
                        const unsigned char *tag, size_t tag_len)
 {
-    int change;
+    int change, ret = 1;
 
-    for (change = 0; change < 3; change++) {
-        CMS_ContentInfo *cms = read_pem(dir, file, 0);
-        EVP_PKEY *pkey = read_pem(dir, "recipient512_key.pem", 1);
-        X509 *rcert = read_pem(dir, recip, 2);
-        X509 *ocert = read_pem(dir, originator, 2);
-        BIO *out = BIO_new(BIO_s_mem());
-        const unsigned char *text = NULL;
-        long text_len = 0;
-        int ok;
-
-        CHECK(cms != NULL && pkey != NULL && out != NULL);
-        CHECK(recip == NULL || rcert != NULL);
-        CHECK(originator == NULL || ocert != NULL);
-        if (change == 1) {
-            ASN1_OCTET_STRING **ct = CMS_get0_content(cms);
-            unsigned char c[64];
-            int n;
-
-            CHECK(ct != NULL && *ct != NULL);
-            n = ASN1_STRING_length(*ct);
-            CHECK(n > 10 && n <= (int)sizeof(c));
-            memcpy(c, ASN1_STRING_get0_data(*ct), n);
-            c[10] ^= 0x80;
-            CHECK(ASN1_OCTET_STRING_set(*ct, c, n));
-        } else if (change == 2) {
-            CHECK((cms = change_tag(cms, tag, tag_len)) != NULL);
-        }
-        /* no random key on a failure to decrypt it, an error instead */
-        ok = CMS_decrypt(cms, NULL, NULL, NULL, NULL, CMS_DEBUG_DECRYPT)
-            && CMS_decrypt_set1_pkey_and_peer(cms, pkey, rcert, ocert)
-            && CMS_decrypt(cms, NULL, NULL, NULL, out, CMS_DEBUG_DECRYPT);
-        if (ok)
-            text_len = BIO_get_mem_data(out, (char **)&text);
-        printf("  cms      %-48s %s\n", change == 0 ? title
-               : change == 1 ? "  changed ciphertext" : "  changed tag",
-               change == 0 ? (ok && text_len == (long)sizeof(a7_pt)
-                              && memcmp(text, a7_pt, sizeof(a7_pt)) == 0
-                              ? "ok" : "FAILED")
-                           : (ok ? "FAILED (accepted)" : "ok (rejected)"));
-        if (change == 0)
-            CHECK(ok && text_len == (long)sizeof(a7_pt)
-                  && memcmp(text, a7_pt, sizeof(a7_pt)) == 0);
-        else
-            CHECK(!ok);
-        ERR_clear_error();
-        CMS_ContentInfo_free(cms);
-        EVP_PKEY_free(pkey);
-        X509_free(rcert);
-        X509_free(ocert);
-        BIO_free(out);
-    }
-    return 1;
+    for (change = 0; change < 3; change++)
+        ret &= cms_example_one(dir, title, file, recip, originator, tag,
+                               tag_len, change);
+    return ret;
 }
 
 static int test_cms(const char *dir)

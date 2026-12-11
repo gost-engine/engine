@@ -117,18 +117,25 @@ add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
 # context of its own
 add_executable(test_acpkm_omac test_acpkm_omac.c)
 target_link_libraries(test_acpkm_omac PRIVATE OpenSSL::Crypto)
+# The engine and the provider are found in the directories of their
+# modules: with the multi-configuration generators (Visual Studio) these
+# are bin/<config>, not CMAKE_RUNTIME_OUTPUT_DIRECTORY
 set(_ACPKM_OMAC_MODES)
+set(_ACPKM_OMAC_ENV ${TEST_ENVIRONMENT_COMMON}
+    OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/plain.cnf)
 if (GOST_BUILD_ENGINE)
   list(APPEND _ACPKM_OMAC_MODES engine)
+  list(APPEND _ACPKM_OMAC_ENV OPENSSL_ENGINES=$<TARGET_FILE_DIR:gost_engine>)
 endif()
 if (GOST_BUILD_PROVIDER)
   list(APPEND _ACPKM_OMAC_MODES provider)
+  list(APPEND _ACPKM_OMAC_ENV OPENSSL_MODULES=$<TARGET_FILE_DIR:gost_prov>)
 endif()
 add_test(NAME test_acpkm_omac
          COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_acpkm_omac>
                  ${_ACPKM_OMAC_MODES})
 set_tests_properties(test_acpkm_omac PROPERTIES ENVIRONMENT
-    "${TEST_ENVIRONMENT_COMMON};OPENSSL_ENGINES=${CMAKE_RUNTIME_OUTPUT_DIRECTORY};OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/plain.cnf")
+    "${_ACPKM_OMAC_ENV}")
 # the CMS control examples of R 1323565.1.025-2019 with these ciphers,
 # through the engine as configured for the openssl cms command
 if (GOST_BUILD_ENGINE)
@@ -136,7 +143,7 @@ if (GOST_BUILD_ENGINE)
            COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_acpkm_omac>
                    cms ${CMAKE_CURRENT_SOURCE_DIR}/tcl_tests/tc26_cms)
   set_tests_properties(test_acpkm_omac_cms PROPERTIES ENVIRONMENT
-      "${TEST_ENVIRONMENT_ENGINE}")
+      "${TEST_ENVIRONMENT_ENGINE};OPENSSL_ENGINES=$<TARGET_FILE_DIR:gost_engine>")
 endif()
 
 if (NOT MSVC)
