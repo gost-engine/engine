@@ -112,6 +112,33 @@ add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 
+# CTR-ACPKM-OMAC through plain EVP: test/plain.cnf configures nothing, the
+# test uses the engine directly and loads the provider into a library
+# context of its own
+add_executable(test_acpkm_omac test_acpkm_omac.c)
+target_link_libraries(test_acpkm_omac PRIVATE OpenSSL::Crypto)
+set(_ACPKM_OMAC_MODES)
+if (GOST_BUILD_ENGINE)
+  list(APPEND _ACPKM_OMAC_MODES engine)
+endif()
+if (GOST_BUILD_PROVIDER)
+  list(APPEND _ACPKM_OMAC_MODES provider)
+endif()
+add_test(NAME test_acpkm_omac
+         COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_acpkm_omac>
+                 ${_ACPKM_OMAC_MODES})
+set_tests_properties(test_acpkm_omac PROPERTIES ENVIRONMENT
+    "${TEST_ENVIRONMENT_COMMON};OPENSSL_ENGINES=${CMAKE_RUNTIME_OUTPUT_DIRECTORY};OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/plain.cnf")
+# the CMS control examples of R 1323565.1.025-2019 with these ciphers,
+# through the engine as configured for the openssl cms command
+if (GOST_BUILD_ENGINE)
+  add_test(NAME test_acpkm_omac_cms
+           COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_acpkm_omac>
+                   cms ${CMAKE_CURRENT_SOURCE_DIR}/tcl_tests/tc26_cms)
+  set_tests_properties(test_acpkm_omac_cms PROPERTIES ENVIRONMENT
+      "${TEST_ENVIRONMENT_ENGINE}")
+endif()
+
 if (NOT MSVC)
     if (GOST_BUILD_ENGINE AND GOST_BUILD_PROVIDER)
         # Phase 16d: confirm engine.cnf and provider.cnf produce

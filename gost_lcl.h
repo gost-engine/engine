@@ -225,7 +225,6 @@ struct ossl_gost_cipher_ctx {
     unsigned char kdf_seed[8];
     unsigned char tag[8];
     gost_ctx cctx;
-    EVP_MD_CTX *omac_ctx;
     gost_tlstree_cache tlstree;     /* TLSTREE keys of the CTR mode */
 };
 /* Structure to map parameter NID to S-block */

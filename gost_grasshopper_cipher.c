@@ -232,8 +232,8 @@ gost_grasshopper_cipher_destroy_ctr(gost_grasshopper_cipher_ctx * c)
     gost_grasshopper_cipher_ctx_ctr *ctx =
         (gost_grasshopper_cipher_ctx_ctr *) c;
 
-    if (ctx->omac_ctx)
-        EVP_MD_CTX_free(ctx->omac_ctx);
+    gost2015_omac_clear(&ctx->omac);
+    OPENSSL_cleanse(&ctx->omac_keys, sizeof(ctx->omac_keys));
 
     grasshopper_zero128(&ctx->partial_buffer);
     gost_tlstree_cache_clear(&ctx->tlstree);
@@ -266,6 +266,18 @@ static int gost_grasshopper_cipher_init(GOST_cipher_ctx *ctx,
 
     memcpy(GOST_cipher_ctx_iv_noconst(ctx),
            GOST_cipher_ctx_original_iv(ctx), GOST_cipher_ctx_iv_length(ctx));
+
+    /*
+     * CTR: the IV is the upper half of the counter block and a message
+     * starts with a zero lower half, also when the context was used before
+     */
+    if (GOST_cipher_ctx_mode(ctx) == EVP_CIPH_CTR_MODE) {
+        int ivlen = GOST_cipher_ctx_iv_length(ctx);
+
+        memset(GOST_cipher_ctx_iv_noconst(ctx) + ivlen, 0,
+               GRASSHOPPER_BLOCK_SIZE - ivlen);
+        GOST_cipher_ctx_set_num(ctx, 0);
+    }
 
     grasshopper_zero128(&c->buffer);
 
@@ -344,6 +356,22 @@ gost_grasshopper_cipher_init_ctracpkm(GOST_cipher_ctx
     return gost_grasshopper_cipher_init(ctx, key, iv, enc);
 }
 
+/* Block function of the MAC of CTR-ACPKM-OMAC, key is the round keys */
+static void gost_grasshopper_omac_block(const void *key,
+                                        const unsigned char *in,
+                                        unsigned char *out)
+{
+    grasshopper_w128_t x, y, buffer;
+
+    memcpy(&x, in, sizeof(x));
+    grasshopper_encrypt_block((grasshopper_round_keys_t *)key, &x, &y,
+                              &buffer);
+    memcpy(out, &y, sizeof(y));
+    OPENSSL_cleanse(&x, sizeof(x));
+    OPENSSL_cleanse(&y, sizeof(y));
+    OPENSSL_cleanse(&buffer, sizeof(buffer));
+}
+
 static GRASSHOPPER_INLINE int
 gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
                                            *ctx, const unsigned
@@ -351,6 +379,9 @@ gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
                                            char *iv, int enc)
 {
     gost_grasshopper_cipher_ctx_ctr *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    unsigned char keys[64];
+    grasshopper_key_t mac_key;
+    int ret;
 
     /* NB: setting type makes EVP do_cipher callback useless */
     c->c.type = GRASSHOPPER_CIPHER_CTRACPKMOMAC;
@@ -358,29 +389,30 @@ gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
     if (!c->section_size_set)
         c->section_size = 4096;
 
-    if (key) {
-        unsigned char cipher_key[32];
-        int ret;
-        c->omac_ctx = EVP_MD_CTX_new();
-
-        if (c->omac_ctx == NULL) {
-            GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_INIT_CTRACPKM_OMAC, ERR_R_MALLOC_FAILURE);
-            return 0;
-        }
-
-        if (gost2015_acpkm_omac_init(NID_kuznyechik_mac, enc, key,
-           c->omac_ctx, cipher_key, c->kdf_seed) != 1) {
-            EVP_MD_CTX_free(c->omac_ctx);
-            c->omac_ctx = NULL;
-            return 0;
-        }
-
-        ret = gost_grasshopper_cipher_init(ctx, cipher_key, iv, enc);
-        OPENSSL_cleanse(cipher_key, sizeof(cipher_key));
+    if (key == NULL) {
+        ret = gost_grasshopper_cipher_init(ctx, key, iv, enc);
+        /* the cipher starts the message again, so does the MAC */
+        if (ret > 0)
+            gost2015_omac_restart(&c->omac);
         return ret;
     }
 
-    return gost_grasshopper_cipher_init(ctx, key, iv, enc);
+    /* the MAC is unusable until the new key is set */
+    gost2015_omac_clear(&c->omac);
+    if (gost2015_acpkm_omac_keys(enc, key, c->kdf_seed, keys) != 1)
+        return 0;
+
+    memcpy(mac_key.k.b, keys + 32, sizeof(mac_key.k.b));
+    grasshopper_set_encrypt_key(&c->omac_keys, &mac_key);
+    gost2015_omac_init(&c->omac, KUZNYECHIK_MAC_MAX_SIZE,
+                       gost_grasshopper_omac_block, &c->omac_keys);
+
+    ret = gost_grasshopper_cipher_init(ctx, keys, iv, enc);
+    OPENSSL_cleanse(keys, sizeof(keys));
+    OPENSSL_cleanse(&mac_key, sizeof(mac_key));
+    if (ret <= 0)
+        gost2015_omac_clear(&c->omac);
+    return ret;
 }
 
 // TODO: const *in, const *c
@@ -720,23 +752,40 @@ static int gost_grasshopper_cipher_do_ctracpkm_omac(GOST_cipher_ctx *ctx,
 {
     int result;
     gost_grasshopper_cipher_ctx_ctr *c = GOST_cipher_ctx_get_cipher_data(ctx);
-    /* As in and out can be the same pointer, process unencrypted here */
-    if (GOST_cipher_ctx_encrypting(ctx))
-        EVP_DigestSignUpdate(c->omac_ctx, in, inl);
+
+    if (c->omac.bl == 0) {
+        GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_DO_CTRACPKM_OMAC,
+                GOST_R_MAC_KEY_NOT_SET);
+        return -1;
+    }
 
     if (in == NULL && inl == 0) { /* Final call */
-        return gost2015_final_call(ctx, c->omac_ctx, KUZNYECHIK_MAC_MAX_SIZE, c->tag, gost_grasshopper_cipher_do_ctracpkm);
+        unsigned char mac[KUZNYECHIK_MAC_MAX_SIZE];
+
+        gost2015_omac_final(&c->omac, gost_grasshopper_omac_block,
+                            &c->omac_keys, mac);
+        result = gost2015_final_call(ctx, mac, KUZNYECHIK_MAC_MAX_SIZE, c->tag,
+                                     gost_grasshopper_cipher_do_ctracpkm);
+        OPENSSL_cleanse(mac, sizeof(mac));
+        return result;
     }
 
     if (in == NULL) {
         GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_DO_CTRACPKM_OMAC, ERR_R_EVP_LIB);
         return -1;
     }
+
+    /* As in and out can be the same pointer, process unencrypted here */
+    if (GOST_cipher_ctx_encrypting(ctx))
+        gost2015_omac_update(&c->omac, gost_grasshopper_omac_block,
+                             &c->omac_keys, in, inl);
+
     result = gost_grasshopper_cipher_do_ctracpkm(ctx, out, in, inl);
 
     /* As in and out can be the same pointer, process decrypted here */
-    if (!GOST_cipher_ctx_encrypting(ctx))
-        EVP_DigestSignUpdate(c->omac_ctx, out, inl);
+    if (!GOST_cipher_ctx_encrypting(ctx) && result > 0)
+        gost2015_omac_update(&c->omac, gost_grasshopper_omac_block,
+                             &c->omac_keys, out, inl);
 
     return result;
 }
@@ -1034,7 +1083,7 @@ static int gost_grasshopper_set_asn1_parameters(GOST_cipher_ctx *ctx, ASN1_TYPE 
          * runs us with key=NULL/enc=0 to freeze the AlgorithmIdentifier *before*
          * the encrypt-side key init regenerates the seed. Generate it here so
          * the wire UKM matches what the subsequent encrypt will use (the
-         * key-bearing init in gost2015_acpkm_omac_init now skips RAND_bytes
+         * key-bearing init in gost2015_acpkm_omac_keys now skips RAND_bytes
          * when kdf_seed is already non-zero).
          */
         if (init_zero_kdf_seed(ctr->kdf_seed) != 1)
@@ -1359,22 +1408,13 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
       return gost2015_process_unprotected_attributes(x, arg, KUZNYECHIK_MAC_MAX_SIZE, c->tag);
     }
     case EVP_CTRL_COPY: {
-        GOST_cipher_ctx *out = ptr;
-
-        gost_grasshopper_cipher_ctx_ctr *out_cctx = GOST_cipher_ctx_get_cipher_data(out);
-        gost_grasshopper_cipher_ctx_ctr *in_cctx  = GOST_cipher_ctx_get_cipher_data(ctx);
+        gost_grasshopper_cipher_ctx_ctr *in_cctx = GOST_cipher_ctx_get_cipher_data(ctx);
 
         if (in_cctx->c.type != GRASSHOPPER_CIPHER_CTRACPKMOMAC)
             return -1;
 
-        if (in_cctx->omac_ctx == out_cctx->omac_ctx) {
-            out_cctx->omac_ctx = EVP_MD_CTX_new();
-            if (out_cctx->omac_ctx == NULL) {
-                GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL, ERR_R_MALLOC_FAILURE);
-                return -1;
-            }
-        }
-        return EVP_MD_CTX_copy(out_cctx->omac_ctx, in_cctx->omac_ctx);
+        /* the MAC state is in the cipher data, which is already copied */
+        return 1;
     }
     default:
         GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL,

@@ -55,43 +55,13 @@ the provider for encryption/decryption operations. ."
  * exists yet; the literal "cipher-with-mac" string is the shared contract
  * between the libcrypto patch and this provider.
  *
- * ============================================================
- * INACTIVE — does NOT enable provider-only OMAC end-to-end.
- * ============================================================
- *
- * What this hunk does: makes the OMAC ciphers correctly advertise
- * `cipher-with-mac=1` and answer the `tlsaadpad` GET with the right
- * MAC tag length, so the PKCS12 trailing-tag flow in
- * crypto/pkcs12/p12_decr.c CAN find them.
- *
- * Why it still doesn't work end-to-end: gost2015_acpkm_omac_init in
- * gost_gost2015.c:158 calls two engine-API-only legacy entry points —
- *
- *     EVP_get_digestbynid(NID_kuznyechik_mac)   // returns NULL
- *     EVP_PKEY_new_mac_key(NID_kuznyechik_mac,  // returns NULL
- *                          NULL, key, keylen)
- *
- * In provider-only mode (every container in the dev matrix when
- * loaded via gost-provider.cnf — including 3.4/3.6, not just 4.0)
- * `kuznyechik-mac` and `magma-mac` are registered as EVP_MAC
- * (gost_prov_mac.c:343 grasshopper_omac_mac_functions, and the
- * magma counterpart). The provider does NOT legacy-register them
- * via EVP_add_digest, so EVP_get_digestbynid returns NULL and
- * gost2015_acpkm_omac_init bails before any of this OMAC param
- * advertisement is exercised.
- *
- * To activate this hunk: refactor gost2015_acpkm_omac_init to use
- *   EVP_MAC_fetch(libctx, "kuznyechik-mac" / "magma-mac", propq)
- *   EVP_MAC_CTX_new + EVP_MAC_init + EVP_MAC_update + EVP_MAC_final
- * Then propagate EVP_MAC_CTX *omac_ctx through the call chain in
- * gost_grasshopper_cipher.c (the *_omac_set_priv_key / *_omac_init
- * entry points) and gost_crypt.c (the magma-omac counterpart). The
- * legacy EVP_MD * / EVP_PKEY * pair currently held in the cipher
- * context becomes a single EVP_MAC_CTX *.
- *
- * Until that refactor lands, OMAC support via the provider is out
- * of plan scope; the hunk stays as architectural readiness so the
- * libcrypto-side patches don't bit-rot.
+ * The OMAC ciphers themselves work through the provider: their MAC is
+ * computed by the cipher (gost_gost2015_omac.h), not through a legacy
+ * digest or MAC key. What PKCS#12 still needs from libcrypto is the tag
+ * length: PKCS12_pbe_crypt_ex reads it from the int that
+ * EVP_CTRL_AEAD_TLS1_AAD writes through its pointer, while for a provider
+ * cipher that ctrl only returns it (the "tlsaadpad" parameter below), so
+ * the length has to be taken from the return value there.
  */
 #ifndef OSSL_CIPHER_PARAM_CIPHER_WITH_MAC
 # define OSSL_CIPHER_PARAM_CIPHER_WITH_MAC "cipher-with-mac"
@@ -202,14 +172,7 @@ static int cipher_get_params(const GOST_cipher *c, OSSL_PARAM params[])
         || ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_AEAD)) != NULL
             && (c == &magma_mgm_cipher || c == &grasshopper_mgm_cipher)
             && !OSSL_PARAM_set_int(p, 1))
-        /*
-         * INACTIVE (Phase 16h) — see header comment near
-         * OSSL_CIPHER_PARAM_CIPHER_WITH_MAC #define. This advertisement
-         * is correct architecturally, but provider-only OMAC export
-         * still fails earlier in gost2015_acpkm_omac_init due to legacy
-         * EVP_get_digestbynid / EVP_PKEY_new_mac_key returning NULL.
-         * Activates only after the EVP_MAC_fetch refactor lands.
-         */
+        /* Phase 16h, see the comment at OSSL_CIPHER_PARAM_CIPHER_WITH_MAC */
         || ((p = OSSL_PARAM_locate(params,
                 OSSL_CIPHER_PARAM_CIPHER_WITH_MAC)) != NULL
             && (c == &magma_ctr_acpkm_omac_cipher
@@ -269,20 +232,11 @@ static int cipher_get_ctx_params(void *vgctx, OSSL_PARAM params[])
     }
     /*
      * Phase 16h: report OMAC tag length on the "tlsaadpad" GET issued by
-     * libcrypto's EVP_CTRL_AEAD_TLS1_AAD translation in evp_enc.c. The
-     * patched p12_decr.c picks up this value as the trailing-MAC length
-     * via the `if (mac_len == 0) mac_len = rc;` fallback. Mirrors the
-     * engine-side `EVP_CTRL_AEAD_TLS1_AAD arg=0` overload (writes
-     * MAC_MAX_SIZE into the int* and returns it).
-     *
-     * INACTIVE — this getter answers correctly, but provider-only OMAC
-     * export never reaches PKCS12_pbe_crypt_ex's trailing-tag branch:
-     * gost2015_acpkm_omac_init (gost_gost2015.c:158) bails earlier in
-     * EVP_CipherInit_ex because EVP_get_digestbynid(NID_kuznyechik_mac)
-     * returns NULL on provider-only OpenSSL (kuznyechik-mac is an
-     * EVP_MAC, gost_prov_mac.c:343, not a legacy MD). Refactor the
-     * OMAC init to EVP_MAC_fetch + EVP_MAC_CTX_new before relying on
-     * this hunk. See header comment near OSSL_CIPHER_PARAM_CIPHER_WITH_MAC.
+     * libcrypto's EVP_CTRL_AEAD_TLS1_AAD translation in evp_enc.c, which
+     * returns it as the result of the ctrl. Mirrors the engine-side
+     * `EVP_CTRL_AEAD_TLS1_AAD arg=0` overload (writes MAC_MAX_SIZE into
+     * the int* and returns it). See the comment at
+     * OSSL_CIPHER_PARAM_CIPHER_WITH_MAC.
      */
     if ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD))
             != NULL) {

@@ -8,6 +8,7 @@
 #define GOST_GOST2015_H
 
 #include "gost_grasshopper_cipher.h"
+#include "gost_gost2015_omac.h"
 
 #include <openssl/evp.h>
 #include <openssl/x509.h>
@@ -65,7 +66,7 @@ typedef struct {
     gost_tlstree_cache tlstree;     /* cleared whenever the key is set */
 } gost_mgm_ctx;
 
-int gost2015_final_call(GOST_cipher_ctx *ctx, EVP_MD_CTX *omac_ctx,
+int gost2015_final_call(GOST_cipher_ctx *ctx, const unsigned char *mac,
 			 size_t mac_size, unsigned char *encrypted_mac,
 			 int (*do_cipher) (GOST_cipher_ctx *ctx,
 			 	unsigned char *out,
@@ -82,9 +83,14 @@ int gost2015_set_asn1_params(ASN1_TYPE *params,
 int gost2015_process_unprotected_attributes(STACK_OF(X509_ATTRIBUTE) *attrs,
             int encryption, size_t mac_len, unsigned char *final_tag);
 
-int gost2015_acpkm_omac_init(int nid, int enc, const unsigned char *inkey,
-                             EVP_MD_CTX *omac_ctx,
-                             unsigned char *outkey, unsigned char *kdf_seed);
+/*
+ * Keys of the CTR-ACPKM-OMAC ciphers derived from the key inkey and kdf_seed
+ * (a fresh seed is made for encryption when it is zero): keys[0..31] is the
+ * key of the cipher, keys[32..63] the key of the MAC.
+ */
+GOST_INTERNAL
+int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
+                             unsigned char *kdf_seed, unsigned char *keys);
 int init_zero_kdf_seed(unsigned char *kdf_seed);
 
 

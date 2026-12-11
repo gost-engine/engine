@@ -29,6 +29,9 @@
 #endif
 #include <assert.h>
 
+#define MAGMA_BLOCK_SIZE 8
+#define MAGMA_BLOCK_MASK (MAGMA_BLOCK_SIZE - 1)
+
 static int gost_cipher_init(GOST_cipher_ctx *ctx, const unsigned char *key,
                             const unsigned char *iv, int enc);
 static int gost_cipher_init_cbc(GOST_cipher_ctx *ctx, const unsigned char *key,
@@ -80,6 +83,14 @@ static int magma_get_asn1_parameters(GOST_cipher_ctx *ctx, ASN1_TYPE *params);
 /* Control function */
 static int magma_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr);
 static int magma_cipher_ctl_acpkm_omac(GOST_cipher_ctx *ctx, int type, int arg, void *ptr);
+static int magma_cipher_cleanup_acpkm_omac(GOST_cipher_ctx *ctx);
+
+/* Cipher context of magma-ctr-acpkm-omac */
+struct ossl_gost_omac_cipher_ctx {
+    struct ossl_gost_cipher_ctx c;  /* first: the CTR-ACPKM code uses it */
+    gost_ctx omac_cctx;             /* key schedule of the MAC */
+    gost2015_omac omac;
+};
 static int gost_magma_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void *ptr);
 
 static GOST_cipher gost_template_cipher = {
@@ -184,6 +195,8 @@ GOST_cipher magma_ctr_acpkm_omac_cipher = {
     .init = magma_cipher_init_ctr_acpkm_omac,
     .do_cipher = magma_cipher_do_ctr_acpkm_omac,
     .ctrl = magma_cipher_ctl_acpkm_omac,
+    .cleanup = magma_cipher_cleanup_acpkm_omac,
+    .ctx_size = sizeof(struct ossl_gost_omac_cipher_ctx),
 };
 
 GOST_cipher magma_ecb_cipher = {
@@ -460,6 +473,18 @@ static int magma_cipher_init(GOST_cipher_ctx *ctx, const unsigned char *key,
     memcpy(GOST_cipher_ctx_iv_noconst(ctx),
            GOST_cipher_ctx_original_iv(ctx), GOST_cipher_ctx_iv_length(ctx));
 
+    /*
+     * CTR: the IV is the upper half of the counter block and a message
+     * starts with a zero lower half, also when the context was used before
+     */
+    if (GOST_cipher_ctx_mode(ctx) == EVP_CIPH_CTR_MODE) {
+        int ivlen = GOST_cipher_ctx_iv_length(ctx);
+
+        memset(GOST_cipher_ctx_iv_noconst(ctx) + ivlen, 0,
+               MAGMA_BLOCK_SIZE - ivlen);
+        GOST_cipher_ctx_set_num(ctx, 0);
+    }
+
     if (GOST_cipher_ctx_nid(ctx) == NID_magma_ctr_acpkm
      || GOST_cipher_ctx_nid(ctx) == NID_magma_ctr_acpkm_omac) {
        if (!c->key_meshing_set)
@@ -473,34 +498,44 @@ static int magma_cipher_init(GOST_cipher_ctx *ctx, const unsigned char *key,
     return 1;
 }
 
+/* Block function of the MAC of CTR-ACPKM-OMAC, key is a gost_ctx */
+static void magma_omac_block(const void *key, const unsigned char *in,
+                             unsigned char *out)
+{
+    magmacrypt((gost_ctx *)key, in, out);
+}
+
 /* Initializes cipher context with default values */
 static int magma_cipher_init_ctr_acpkm_omac(GOST_cipher_ctx *ctx, const unsigned char *key,
                       const unsigned char *iv, int enc)
 {
-	if (key) {
-    struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
-		unsigned char cipher_key[32];
-        int ret;
-		c->omac_ctx = EVP_MD_CTX_new();
+    struct ossl_gost_omac_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    unsigned char keys[64];
+    int ret;
 
-		if (c->omac_ctx == NULL) {
-		    GOSTerr(GOST_F_MAGMA_CIPHER_INIT_CTR_ACPKM_OMAC, ERR_R_MALLOC_FAILURE);
-				return 0;
-		}
-
-		if (gost2015_acpkm_omac_init(NID_magma_mac, enc, key,
-		                 c->omac_ctx, cipher_key, c->kdf_seed) != 1) {
-		    EVP_MD_CTX_free(c->omac_ctx);
-				c->omac_ctx = NULL;
-		    return 0;
-		}
-
-		ret = magma_cipher_init(ctx, cipher_key, iv, enc);
-        OPENSSL_cleanse(cipher_key, sizeof(cipher_key));
+    if (key == NULL) {
+        ret = magma_cipher_init(ctx, key, iv, enc);
+        /* the cipher starts the message again, so does the MAC */
+        if (ret > 0)
+            gost2015_omac_restart(&c->omac);
         return ret;
-	}
+    }
 
-	return magma_cipher_init(ctx, key, iv, enc);
+    /* the MAC is unusable until the new key is set */
+    gost2015_omac_clear(&c->omac);
+    if (gost2015_acpkm_omac_keys(enc, key, c->c.kdf_seed, keys) != 1)
+        return 0;
+
+    gost_init(&c->omac_cctx, &Gost28147_TC26ParamSetZ);
+    magma_key(&c->omac_cctx, keys + 32);
+    gost2015_omac_init(&c->omac, MAGMA_MAC_MAX_SIZE, magma_omac_block,
+                       &c->omac_cctx);
+
+    ret = magma_cipher_init(ctx, keys, iv, enc);
+    OPENSSL_cleanse(keys, sizeof(keys));
+    if (ret <= 0)
+        gost2015_omac_clear(&c->omac);
+    return ret;
 }
 
 void gost_magma_encrypt_wrap(unsigned char *in, unsigned char *out,
@@ -761,8 +796,6 @@ static void ctr64_inc(unsigned char *counter)
     inc_counter(counter, 8);
 }
 
-#define MAGMA_BLOCK_SIZE 8
-#define MAGMA_BLOCK_MASK (MAGMA_BLOCK_SIZE - 1)
 static inline void apply_acpkm_magma(struct ossl_gost_cipher_ctx *
                                            ctx, unsigned int *num)
 {
@@ -851,26 +884,41 @@ static int magma_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *out,
 static int magma_cipher_do_ctr_acpkm_omac(GOST_cipher_ctx *ctx, unsigned char *out,
                                const unsigned char *in, size_t inl)
 {
-  struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    struct ossl_gost_omac_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
 
-	if (in == NULL && inl == 0) /* Final call */
-		return gost2015_final_call(ctx, c->omac_ctx, MAGMA_MAC_MAX_SIZE, c->tag, magma_cipher_do_ctr);
+    if (c->omac.bl == 0) {
+        GOSTerr(GOST_F_MAGMA_CIPHER_CTL_ACPKM_OMAC, GOST_R_MAC_KEY_NOT_SET);
+        return -1;
+    }
 
-  if (in == NULL)
-      return -1;
+    if (in == NULL && inl == 0) { /* Final call */
+        unsigned char mac[MAGMA_MAC_MAX_SIZE];
+        int ret;
 
-	/* As in and out can be the same pointer, process unencrypted here */
-	if (GOST_cipher_ctx_encrypting(ctx))
-		EVP_DigestSignUpdate(c->omac_ctx, in, inl);
+        gost2015_omac_final(&c->omac, magma_omac_block, &c->omac_cctx, mac);
+        ret = gost2015_final_call(ctx, mac, MAGMA_MAC_MAX_SIZE, c->c.tag,
+                                  magma_cipher_do_ctr);
+        OPENSSL_cleanse(mac, sizeof(mac));
+        return ret;
+    }
 
-  if (magma_cipher_do_ctr(ctx, out, in, inl) != inl)
-      return -1;
+    if (in == NULL)
+        return -1;
 
-	/* As in and out can be the same pointer, process decrypted here */
-	if (!GOST_cipher_ctx_encrypting(ctx))
-		EVP_DigestSignUpdate(c->omac_ctx, out, inl);
+    /* As in and out can be the same pointer, process unencrypted here */
+    if (GOST_cipher_ctx_encrypting(ctx))
+        gost2015_omac_update(&c->omac, magma_omac_block, &c->omac_cctx,
+                             in, inl);
 
-	return inl;
+    if (magma_cipher_do_ctr(ctx, out, in, inl) != (int)inl)
+        return -1;
+
+    /* As in and out can be the same pointer, process decrypted here */
+    if (!GOST_cipher_ctx_encrypting(ctx))
+        gost2015_omac_update(&c->omac, magma_omac_block, &c->omac_cctx,
+                             out, inl);
+
+    return (int)inl;
 }
 
 static int gost_magma_cipher_do_mgm(GOST_cipher_ctx *ctx, unsigned char *out,
@@ -1152,11 +1200,19 @@ static int gost_cipher_do_cnt(GOST_cipher_ctx *ctx, unsigned char *out,
 static int gost_cipher_cleanup(GOST_cipher_ctx *ctx)
 {
     struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
-		EVP_MD_CTX_free(c->omac_ctx);
     gost_destroy(&(c->cctx));
     gost_tlstree_cache_clear(&c->tlstree);
     GOST_cipher_ctx_set_app_data(ctx, NULL);
     return 1;
+}
+
+static int magma_cipher_cleanup_acpkm_omac(GOST_cipher_ctx *ctx)
+{
+    struct ossl_gost_omac_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+
+    gost2015_omac_clear(&c->omac);
+    gost_destroy(&c->omac_cctx);
+    return gost_cipher_cleanup(ctx);
 }
 
 static int gost_magma_mgm_cleanup(GOST_cipher_ctx *c)
@@ -1497,20 +1553,9 @@ static int magma_cipher_ctl_acpkm_omac(GOST_cipher_ctx *ctx, int type, int arg, 
 			STACK_OF(X509_ATTRIBUTE) *x = ptr;
       return gost2015_process_unprotected_attributes(x, arg, MAGMA_MAC_MAX_SIZE, c->tag);
 		}
-    case EVP_CTRL_COPY: {
-			GOST_cipher_ctx *out = ptr;
-      struct ossl_gost_cipher_ctx *in_cctx  = GOST_cipher_ctx_get_cipher_data(ctx);
-      struct ossl_gost_cipher_ctx *out_cctx = GOST_cipher_ctx_get_cipher_data(out);
-
-			if (in_cctx->omac_ctx == out_cctx->omac_ctx) {
-				out_cctx->omac_ctx = EVP_MD_CTX_new();
-				if (out_cctx->omac_ctx == NULL) {
-					GOSTerr(GOST_F_MAGMA_CIPHER_CTL_ACPKM_OMAC, ERR_R_MALLOC_FAILURE);
-					return -1;
-				}
-			}
-			return EVP_MD_CTX_copy(out_cctx->omac_ctx, in_cctx->omac_ctx);
-		}
+    case EVP_CTRL_COPY:
+        /* the MAC state is in the cipher data, which is already copied */
+        return 1;
         /*
          * AEAD ctrl trio used by stock crypto/pkcs12/p12_decr.c when
          * EVP_CIPH_FLAG_CIPHER_WITH_MAC is set on the cipher. Mirrors
@@ -1647,7 +1692,7 @@ static int magma_set_asn1_parameters (GOST_cipher_ctx *ctx, ASN1_TYPE *params)
 	 * Same lazy kdf_seed init as in gost_grasshopper_set_asn1_parameters:
 	 * PKCS5_pbe2_set_iv_ex runs us pre-key to freeze the on-wire UKM, so
 	 * the seed must be non-zero before we serialize. The OMAC key-init in
-	 * gost2015_acpkm_omac_init now uses init_zero_kdf_seed too, so the
+	 * gost2015_acpkm_omac_keys now uses init_zero_kdf_seed too, so the
 	 * value picked here survives into the actual encrypt.
 	 */
 	if (init_zero_kdf_seed(c->kdf_seed) != 1)
