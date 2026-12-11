@@ -74,6 +74,18 @@
 # endif
 # define GEI_INLINE static inline __attribute__((always_inline))
 # define GEI_N GEI_NLIMBS
+
+/*
+ * The functions on ECCKiila (fiat) elements get names of their own for each
+ * curve: the elements have 4 or 5 (8 or 10) limbs, depending on the curve,
+ * and static analysers (Coverity) mix up the static functions of the same
+ * name and type from the files of different curves.
+ */
+# define gei_from_fiat GEI_CAT(gei_from_fiat, GEI_ID)
+# define gei_to_fiat GEI_CAT(gei_to_fiat, GEI_ID)
+# define gei_load4 GEI_CAT(gei_load4, GEI_ID)
+# define gei_store4 GEI_CAT(gei_store4, GEI_ID)
+# define gei_fiat_inv GEI_CAT(gei_fiat_inv, GEI_ID)
 # define GEI_M52 0xFFFFFFFFFFFFFULL
 # if !defined(GEI_GENERIC)
 /* bits of the top limb below 2^GEI_M */
