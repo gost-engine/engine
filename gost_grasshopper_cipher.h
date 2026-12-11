@@ -14,6 +14,7 @@ extern "C" {
 
 #include "gost_grasshopper_defines.h"
 #include "gost_cipher_ctx.h"
+#include "gost_gost2015_omac.h"
 
 #include "gost_lcl.h"
 #include <openssl/evp.h>
@@ -36,8 +37,10 @@ typedef struct {
 				   if 0 never mesh and work like plain ctr. */
     unsigned int section_size_set;
     unsigned char kdf_seed[8];
-		unsigned char tag[16];
-		EVP_MD_CTX *omac_ctx;
+    unsigned char tag[16];
+    /* CTR-ACPKM-OMAC: key schedule and state of the MAC */
+    grasshopper_round_keys_t omac_keys;
+    gost2015_omac omac;
     gost_tlstree_cache tlstree;     // TLSTREE keys of the CTR mode
 } gost_grasshopper_cipher_ctx_ctr;
 

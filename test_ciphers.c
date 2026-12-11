@@ -511,6 +511,61 @@ static int test_stream(const EVP_CIPHER *type, const char *name,
     return ret;
 }
 
+static int set_key_mesh(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *type, int acpkm)
+{
+    if (!acpkm)
+        return 1;
+    if (EVP_CIPHER_get0_provider(type) != NULL) {
+        OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
+        size_t v = (size_t)acpkm;
+
+        params[0] = OSSL_PARAM_construct_size_t("key-mesh", &v);
+        return EVP_CIPHER_CTX_set_params(ctx, params);
+    }
+    return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_KEY_MESH, acpkm, NULL) > 0;
+}
+
+/*
+ * One context for several messages: an init with the key and IV starts a
+ * new message, also after one that ended in the middle of a block.
+ */
+static int test_reuse(const EVP_CIPHER *type, const char *name,
+    const unsigned char *pt, const unsigned char *key, const unsigned char *exp,
+    const size_t size, const unsigned char *iv, int acpkm)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    unsigned char *c = alloca(size);
+    int ret = 0, test;
+    int z, again;
+
+    OPENSSL_assert(ctx);
+    printf("Reuse of the context test [%s]\n", name);
+    for (z = 1; z < 20 && z < (int)size; z += 3) {
+        int outlen, tmplen;
+
+        T(EVP_CipherInit_ex(ctx, type, NULL, key, iv, 1));
+        T(set_key_mesh(ctx, type, acpkm));
+        T(EVP_CipherUpdate(ctx, c, &outlen, pt, z));
+        T(EVP_CipherFinal_ex(ctx, c + outlen, &tmplen));
+        /* the cipher given again, then only the key and IV */
+        for (again = 0; again < 2; again++) {
+            T(EVP_CipherInit_ex(ctx, again ? NULL : type, NULL, key, iv, 1));
+            T(set_key_mesh(ctx, type, acpkm));
+            memset(c, 0xff, size);
+            T(EVP_CipherUpdate(ctx, c, &outlen, pt, (int)size));
+            T(EVP_CipherFinal_ex(ctx, c + outlen, &tmplen));
+            test = outlen != (int)size || memcmp(c, exp, size);
+            printf("%c", test ? 'E' : '+');
+            ret |= test;
+        }
+    }
+    printf("\n");
+    TEST_ASSERT(ret);
+    EVP_CIPHER_CTX_free(ctx);
+
+    return ret;
+}
+
 static unsigned int expected_mode_for_cipher(const char *name)
 {
     if (strcmp(name, SN_id_Gost28147_89) == 0
@@ -1029,6 +1084,10 @@ int main(int argc, char **argv)
 	    ret |= test_stream(ciph, t->algname,
 		t->plaintext, t->key, t->expected, t->size,
 		t->iv, t->iv_size, t->acpkm);
+	if (EVP_CIPHER_get_mode(ciph) == EVP_CIPH_CTR_MODE)
+	    ret |= test_reuse(ciph, t->algname,
+		t->plaintext, t->key, t->expected, t->size,
+		t->iv, t->acpkm);
         if (EVP_CIPHER_get0_provider(ciph) != NULL) {
             ret |= test_provider_mode_param(ciph, t->algname,
                                             expected_mode_for_cipher(t->algname));

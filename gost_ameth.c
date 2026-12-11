@@ -283,6 +283,10 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		const ASN1_OBJECT *paobj = NULL;
 		int ptype = 0;
 		const void *param = NULL;
+		ASN1_OBJECT *aobj = NULL;
+		void *pval = NULL;
+		unsigned char *penc = NULL;
+		int penclen = ASN1_STRING_length(pubkey);
 
 		peer_key = EVP_PKEY_new();
 		tmp = X509_PUBKEY_new();
@@ -294,10 +298,29 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 
 		X509_ALGOR_get0(&paobj, &ptype, &param, pubalg);
 
-		if (X509_PUBKEY_set0_param(tmp, (ASN1_OBJECT *)paobj,
-			ptype, (void *)param,
-			(unsigned char *)ASN1_STRING_get0_data(pubkey),
-			ASN1_STRING_length(pubkey) ) == 0) {
+		/*
+		 * tmp gets copies: X509_PUBKEY_set0_param() takes what it is
+		 * given, and the originator key belongs to the CMS structure
+		 */
+		aobj = OBJ_dup(paobj);
+		if (ptype == V_ASN1_SEQUENCE)
+			pval = ASN1_STRING_dup(param);
+		else if (ptype == V_ASN1_OBJECT)
+			pval = OBJ_dup(param);
+		else if (ptype != V_ASN1_UNDEF && ptype != V_ASN1_NULL)
+			ptype = -1;
+		if (penclen > 0)
+			penc = OPENSSL_memdup(ASN1_STRING_get0_data(pubkey), penclen);
+		if (aobj == NULL || ptype == -1 || (param != NULL && pval == NULL)
+			|| penc == NULL
+			|| X509_PUBKEY_set0_param(tmp, aobj, ptype, pval,
+			                          penc, penclen) == 0) {
+				ASN1_OBJECT_free(aobj);
+				if (ptype == V_ASN1_SEQUENCE)
+					ASN1_STRING_free(pval);
+				else if (ptype == V_ASN1_OBJECT)
+					ASN1_OBJECT_free(pval);
+				OPENSSL_free(penc);
 				GOSTerr(GOST_F_GOST_CMS_SET_KARI_SHARED_INFO, GOST_R_PUBLIC_KEY_UNDEFINED);
 				goto err;
 		}
@@ -326,9 +349,8 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 	ret = 1;
 err:
 	EVP_PKEY_free(peer_key);
-	if (ret == 0) {
-		X509_PUBKEY_free(tmp);
-	}
+	X509_PUBKEY_free(tmp);
+	OPENSSL_cleanse(shared_key, sizeof(shared_key));
 
 	return ret;
 }

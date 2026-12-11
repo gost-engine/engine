@@ -15,34 +15,115 @@
 #include <openssl/err.h>
 #include <openssl/rand.h>
 
-int gost2015_final_call(GOST_cipher_ctx *ctx, EVP_MD_CTX *omac_ctx,
+/* K1 or K2 from L: shift left by one bit, add R if the top bit was set */
+static void gost2015_omac_subkey(unsigned char *k, const unsigned char *l,
+                                 unsigned int bl)
+{
+    unsigned int i;
+    unsigned char carry = l[0] >> 7;
+
+    for (i = 0; i < bl - 1; i++)
+        k[i] = (unsigned char)((l[i] << 1) | (l[i + 1] >> 7));
+    k[bl - 1] = (unsigned char)(l[bl - 1] << 1);
+    /* R is 0x87 for 128-bit blocks and 0x1B for 64-bit ones, in constant time */
+    k[bl - 1] ^= (unsigned char)((0 - carry) & (bl == 16 ? 0x87 : 0x1B));
+}
+
+void gost2015_omac_init(gost2015_omac *m, unsigned int bl,
+                        gost2015_omac_block_f block, const void *key)
+{
+    unsigned char l[16];
+
+    memset(m, 0, sizeof(*m));
+    memset(l, 0, sizeof(l));
+    block(key, l, l);
+    gost2015_omac_subkey(m->k1, l, bl);
+    gost2015_omac_subkey(m->k2, m->k1, bl);
+    OPENSSL_cleanse(l, sizeof(l));
+    m->bl = bl;
+}
+
+/* A new message with the same key */
+void gost2015_omac_restart(gost2015_omac *m)
+{
+    OPENSSL_cleanse(m->c, sizeof(m->c));
+    OPENSSL_cleanse(m->last, sizeof(m->last));
+    m->nlast = 0;
+}
+
+void gost2015_omac_update(gost2015_omac *m, gost2015_omac_block_f block,
+                          const void *key, const unsigned char *in, size_t len)
+{
+    unsigned int i, n;
+
+    while (len > 0) {
+        /* a full last block is processed only when more data follows */
+        if (m->nlast == m->bl) {
+            for (i = 0; i < m->bl; i++)
+                m->c[i] ^= m->last[i];
+            block(key, m->c, m->c);
+            m->nlast = 0;
+        }
+        n = m->bl - m->nlast;
+        if (n > len)
+            n = (unsigned int)len;
+        memcpy(m->last + m->nlast, in, n);
+        m->nlast += n;
+        in += n;
+        len -= n;
+    }
+}
+
+/* The MAC of the data so far (a whole block); the state is not changed */
+void gost2015_omac_final(const gost2015_omac *m, gost2015_omac_block_f block,
+                         const void *key, unsigned char *mac)
+{
+    unsigned char x[16];
+    unsigned int i;
+
+    if (m->nlast == m->bl) {
+        for (i = 0; i < m->bl; i++)
+            x[i] = m->c[i] ^ m->last[i] ^ m->k1[i];
+    } else {
+        for (i = 0; i < m->bl; i++)
+            x[i] = m->c[i] ^ m->k2[i]
+                ^ (i < m->nlast ? m->last[i] : i == m->nlast ? 0x80 : 0);
+    }
+    block(key, x, mac);
+    OPENSSL_cleanse(x, sizeof(x));
+}
+
+void gost2015_omac_clear(gost2015_omac *m)
+{
+    OPENSSL_cleanse(m, sizeof(*m));
+}
+
+int gost2015_final_call(GOST_cipher_ctx *ctx, const unsigned char *mac,
     size_t mac_size, unsigned char *encrypted_mac,
     int (*do_cipher) (GOST_cipher_ctx *ctx,
     unsigned char *out,
     const unsigned char *in,
     size_t inl))
 {
-    unsigned char calculated_mac[KUZNYECHIK_MAC_MAX_SIZE];
-    memset(calculated_mac, 0, KUZNYECHIK_MAC_MAX_SIZE);
-
     if (GOST_cipher_ctx_encrypting(ctx)) {
-        EVP_DigestSignFinal(omac_ctx, calculated_mac, &mac_size);
-
-        if (do_cipher(ctx, encrypted_mac, calculated_mac, mac_size) <= 0) {
+        if (do_cipher(ctx, encrypted_mac, mac, mac_size) <= 0) {
             return -1;
         }
     } else {
         unsigned char expected_mac[KUZNYECHIK_MAC_MAX_SIZE];
+        int ok;
 
         memset(expected_mac, 0, KUZNYECHIK_MAC_MAX_SIZE);
-        EVP_DigestSignFinal(omac_ctx, calculated_mac, &mac_size);
-
         if (do_cipher(ctx, expected_mac, encrypted_mac, mac_size) <= 0) {
             return -1;
         }
 
-        if (CRYPTO_memcmp(expected_mac, calculated_mac, mac_size) != 0)
+        ok = CRYPTO_memcmp(expected_mac, mac, mac_size) == 0;
+        OPENSSL_cleanse(expected_mac, sizeof(expected_mac));
+        if (!ok) {
+            GOSTerr(0, GOST_R_BAD_MAC);
             return -1;
+        }
     }
     return 0;
 }
@@ -137,37 +218,35 @@ int gost2015_process_unprotected_attributes(
     STACK_OF(X509_ATTRIBUTE) *attrs,
     int encryption, size_t mac_len, unsigned char *final_tag)
 {
+    ASN1_OBJECT *oid = OBJ_txt2obj(OID_GOST_CMS_MAC, 1);
+    int ret = -1;
+
+    if (oid == NULL)
+        return -1;
+
     if (encryption == 0) /*Decrypting*/ {
         const ASN1_OCTET_STRING *osExpectedMac = X509at_get0_data_by_OBJ(attrs,
-            OBJ_txt2obj(OID_GOST_CMS_MAC, 1), -3, V_ASN1_OCTET_STRING);
+            oid, -3, V_ASN1_OCTET_STRING);
 
-        if (!osExpectedMac || ASN1_STRING_length(osExpectedMac) != (int)mac_len)
-            return -1;
-
-        memcpy(final_tag, ASN1_STRING_get0_data(osExpectedMac), ASN1_STRING_length(osExpectedMac));
+        if (osExpectedMac != NULL
+            && ASN1_STRING_length(osExpectedMac) == (int)mac_len) {
+            memcpy(final_tag, ASN1_STRING_get0_data(osExpectedMac),
+                   mac_len);
+            ret = 1;
+        }
     } else {
-        if (attrs == NULL)
-            return -1;
-        return (X509at_add1_attr_by_OBJ(&attrs,
-               OBJ_txt2obj(OID_GOST_CMS_MAC, 1),
-               V_ASN1_OCTET_STRING, final_tag,
-               mac_len) == NULL) ? -1 : 1;
+        if (attrs != NULL
+            && X509at_add1_attr_by_OBJ(&attrs, oid, V_ASN1_OCTET_STRING,
+                                       final_tag, mac_len) != NULL)
+            ret = 1;
     }
-    return 1;
+    ASN1_OBJECT_free(oid);
+    return ret;
 }
 
-int gost2015_acpkm_omac_init(int nid, int enc, const unsigned char *inkey,
-                             EVP_MD_CTX *omac_ctx,
-                             unsigned char *outkey, unsigned char *kdf_seed)
+int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
+                             unsigned char *kdf_seed, unsigned char *keys)
 {
-    int ret = 0;
-    unsigned char keys[64];
-    const EVP_MD *md = EVP_get_digestbynid(nid);
-    EVP_PKEY *mac_key;
-
-    if (md == NULL)
-        return 0;
-
     /*
      * Lazy kdf_seed init for the encrypt path: only generate a fresh
      * random seed when the caller's slot is still all-zero. Callers
@@ -186,26 +265,11 @@ int gost2015_acpkm_omac_init(int nid, int enc, const unsigned char *inkey,
     }
 
     if (gost_kdftree2012_256(keys, 64, inkey, 32,
-       (const unsigned char *)"kdf tree", 8, kdf_seed, 8, 1) <= 0)
+       (const unsigned char *)"kdf tree", 8, kdf_seed, 8, 1) <= 0) {
+        OPENSSL_cleanse(keys, 64);
         return 0;
-
-    mac_key = EVP_PKEY_new_mac_key(nid, NULL, keys+32, 32);
-
-    if (mac_key == NULL)
-        goto end;
-
-    if (EVP_DigestInit_ex(omac_ctx, md, NULL) <= 0 ||
-       EVP_DigestSignInit(omac_ctx, NULL, md, NULL, mac_key) <= 0)
-        goto end;
-
-    memcpy(outkey, keys, 32);
-
-    ret = 1;
-end:
-    EVP_PKEY_free(mac_key);
-    OPENSSL_cleanse(keys, sizeof(keys));
-
-    return ret;
+    }
+    return 1;
 }
 
 int init_zero_kdf_seed(unsigned char *kdf_seed)

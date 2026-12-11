@@ -278,6 +278,7 @@ set(GOST_CORE_SOURCE_FILES
         gost_omac.c
         gost_omac_acpkm.c
         gost_gost2015.c
+        gost_gost2015_omac.h
         gost_mgm_gf.c
         gost_mgm_gf.h
         gost_mgm_gf_hw.h
