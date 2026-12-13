@@ -1,22 +1,31 @@
-# x86-64 code: AVX2 (with GFNI, AVX-IFMA or FMA), AVX-512 (with GFNI,
+# x86-64 code: SSSE3, AVX2 (with GFNI, AVX-IFMA or FMA), AVX-512 (with GFNI,
 # VPCLMULQDQ and IFMA) and PCLMULQDQ, built with per-function target
 # attributes and selected at run time by the CPU features of gost_cpucap.c.
-# Off by default: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON builds it.
+# Off by default: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON
+# -DGOST_ENABLE_AVX512=ON builds it.
 #
 # Included by CMakeLists.txt, sets the GOST_ARCH_*_FILES lists described
 # there and the definitions of this architecture.
 
+option(GOST_ENABLE_SSSE3 "Build SSSE3 implementations of Kuznyechik and GOST 28147-89/Magma for CPUs without AVX2, and PCLMULQDQ for MGM (selected at run time)" OFF)
 option(GOST_ENABLE_AVX2 "Build AVX2 implementations of Kuznyechik (also with GFNI), GOST 28147-89/Magma and elliptic curve scalar multiplication (with AVX-IFMA or FMA), and PCLMULQDQ for MGM (selected at run time)" OFF)
 option(GOST_ENABLE_AVX512 "Build AVX-512 implementations of Kuznyechik and Streebog (with GFNI), GOST 28147-89/Magma, MGM (with VPCLMULQDQ) and elliptic curve scalar multiplication (with IFMA) (selected at run time)" OFF)
 
-if(NOT GOST_ENABLE_AVX2 AND NOT GOST_ENABLE_AVX512)
+if(NOT GOST_ENABLE_SSSE3 AND NOT GOST_ENABLE_AVX2 AND NOT GOST_ENABLE_AVX512)
   return()
 endif()
 
 set(GOST_ARCH_DIR arch/x86_64)
 add_compile_definitions(GOST_HW_X86_64)
+if(NOT GOST_ENABLE_SSSE3)
+  add_compile_definitions(GRASSHOPPER_NO_SSSE3 GOST89_NO_SSSE3)
+endif()
 if(NOT GOST_ENABLE_AVX2)
-  add_compile_definitions(GRASSHOPPER_NO_AVX2 GOST89_NO_AVX2 GOST_MGM_NO_CLMUL)
+  add_compile_definitions(GRASSHOPPER_NO_AVX2 GOST89_NO_AVX2)
+endif()
+# PCLMULQDQ (SSSE3 era) for MGM comes with either
+if(NOT GOST_ENABLE_SSSE3 AND NOT GOST_ENABLE_AVX2)
+  add_compile_definitions(GOST_MGM_NO_CLMUL)
 endif()
 # AVX-512 cipher code is called from the AVX2 batch functions
 if(NOT GOST_ENABLE_AVX2 OR NOT GOST_ENABLE_AVX512)
@@ -36,7 +45,10 @@ set(GOST_ARCH_89_FILES
   ${GOST_ARCH_DIR}/gost89_avx2.c
   ${GOST_ARCH_DIR}/gost89_avx2.h
   ${GOST_ARCH_DIR}/gost89_avx512.c
-  ${GOST_ARCH_DIR}/gost89_avx512.h)
+  ${GOST_ARCH_DIR}/gost89_avx512.h
+  ${GOST_ARCH_DIR}/gost89_ssse3.c
+  ${GOST_ARCH_DIR}/gost89_ssse3.h
+  ${GOST_ARCH_DIR}/gost89_x86_128_kernel.h)
 set(GOST_ARCH_HASH_FILES ${GOST_ARCH_DIR}/gosthash_hw_x86_64.c)
 set(GOST_ARCH_HASH_2012_FILES ${GOST_ARCH_DIR}/gosthash2012_hw_x86_64.c)
 set(GOST_ARCH_CORE_FILES
@@ -46,6 +58,8 @@ set(GOST_ARCH_CORE_FILES
   ${GOST_ARCH_DIR}/gost_grasshopper_avx2_kernel.h
   ${GOST_ARCH_DIR}/gost_grasshopper_avx512.c
   ${GOST_ARCH_DIR}/gost_grasshopper_avx512.h
+  ${GOST_ARCH_DIR}/gost_grasshopper_ssse3.c
+  ${GOST_ARCH_DIR}/gost_grasshopper_ssse3.h
   ${GOST_ARCH_DIR}/gost_mgm_gf_x86_64.c)
 
 # Elliptic curves: ecp_ifma_id_*.c include the ECCKiila files unchanged and
@@ -90,6 +104,7 @@ list(APPEND GOST_ARCH_CORE_FILES
 # Files with vector code (register clearing, gost_simd_wipe.h)
 set(GOST_ARCH_SIMD_FILES
   ${GOST_ARCH_DIR}/gost89_avx2.c ${GOST_ARCH_DIR}/gost89_avx512.c
+  ${GOST_ARCH_DIR}/gost89_ssse3.c ${GOST_ARCH_DIR}/gost_grasshopper_ssse3.c
   ${GOST_ARCH_DIR}/gosthash_hw_x86_64.c ${GOST_ARCH_DIR}/gosthash2012_hw_x86_64.c
   ${GOST_ARCH_DIR}/gost_grasshopper_avx2.c ${GOST_ARCH_DIR}/gost_grasshopper_avx512.c
   ${GOST_ARCH_DIR}/gost_mgm_gf_x86_64.c ${GOST_ARCH_ECP_FILES})
@@ -104,13 +119,14 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 set(GOST_ARCH_NOT_DEBUG "$<NOT:$<CONFIG:Debug>>")
 
-# At -O2 GCC neither fully unrolls the AVX2 and AVX-512 kernels nor
+# At -O2 GCC neither fully unrolls the SSSE3, AVX2 and AVX-512 kernels nor
 # schedules them for register pressure before allocation (clang does both at
 # -O2), which costs 20-30% of their speed. Optimization is raised for these
 # files only and not in Debug builds.
 if(HAVE_C_SCHED_PRESSURE)
   set_source_files_properties(${GOST_ARCH_DIR}/gost89_avx2.c
     ${GOST_ARCH_DIR}/gost_grasshopper_avx2.c ${GOST_ARCH_DIR}/gost_grasshopper_avx512.c
+    ${GOST_ARCH_DIR}/gost89_ssse3.c ${GOST_ARCH_DIR}/gost_grasshopper_ssse3.c
     PROPERTIES COMPILE_OPTIONS
     "$<${GOST_ARCH_NOT_DEBUG}:-O3>;$<${GOST_ARCH_NOT_DEBUG}:-fschedule-insns>;$<${GOST_ARCH_NOT_DEBUG}:-fsched-pressure>")
   # there are enough ZMM registers, scheduling for pressure only hurts

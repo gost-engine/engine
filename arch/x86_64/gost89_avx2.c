@@ -60,6 +60,21 @@ typedef struct {
     byte hi2[4][16];
 } gost89_avx2_ks;
 
+/*
+ * The 128-bit kernel of the SSSE3 code (16 blocks per pass), compiled here
+ * for AVX2 so it is VEX-encoded like the rest of this file, for inputs of
+ * up to 16 blocks: its pass costs less than a padded 32-block one. Not for
+ * the tails of longer inputs: preparing its round keys as well costs about
+ * as much as it saves.
+ */
+# define GOST89_K128(name) gost89_avx2_k128_##name
+# define GOST89_K128_TARGET GOST89_AVX2_TARGET
+# define GOST89_K128_INLINE GOST89_AVX2_INLINE
+# define GOST89_K128_KS gost89_avx2_ks
+# include "gost89_x86_128_kernel.h"
+
+# define GOST89_AVX2_K128_BLOCKS 16
+
 int gost89_avx2_supported(void)
 {
     return GOST_CPUCAP_HAS(GOST_CPUCAP_X86_AVX2);
@@ -351,8 +366,12 @@ typedef struct {
     gost89_avx512_ks ks512;
 # endif
     gost89_avx2_ks ks;
+    /* the 16-block kernel is used instead of the 32-block one */
+    int k128;
     gost89_avx2_rk rk[8];
     gost89_avx2_tables tbl;
+    gost89_avx2_k128_rk rk128[8];
+    gost89_avx2_k128_tables tbl128;
 } gost89_avx2_state;
 
 size_t gost89_avx2_min_blocks(void)
@@ -364,8 +383,13 @@ size_t gost89_avx2_min_blocks(void)
     return GOST89_AVX2_MIN_BLOCKS;
 }
 
+/*
+ * Prepare the state for blocks: inputs of up to 16 blocks are processed by
+ * the 16-block kernel, longer ones by the 32-block one.
+ */
 GOST89_AVX2_TARGET
-static void gost89_avx2_init(gost_ctx * c, gost89_avx2_state * st)
+static void gost89_avx2_init(gost_ctx * c, gost89_avx2_state * st,
+                             size_t blocks)
 {
 # ifdef GOST89_AVX512
     st->avx512 = gost89_avx512_supported();
@@ -375,7 +399,11 @@ static void gost89_avx2_init(gost_ctx * c, gost89_avx2_state * st)
     }
 # endif
     gost89_avx2_setup(c, &st->ks);
-    gost89_avx2_round_keys(&st->ks, st->rk, &st->tbl);
+    st->k128 = blocks <= GOST89_AVX2_K128_BLOCKS;
+    if (st->k128)
+        gost89_avx2_k128_round_keys(&st->ks, st->rk128, &st->tbl128);
+    else
+        gost89_avx2_round_keys(&st->ks, st->rk, &st->tbl);
 }
 
 /* Wipe only the part of the state which was used */
@@ -388,13 +416,19 @@ static void gost89_avx2_done(gost89_avx2_state * st)
     }
 # endif
     gost89_avx2_wipe(&st->ks, sizeof(st->ks));
-    gost89_avx2_wipe(st->rk, sizeof(st->rk));
-    gost89_avx2_wipe(&st->tbl, sizeof(st->tbl));
+    if (st->k128) {
+        gost89_avx2_wipe(st->rk128, sizeof(st->rk128));
+        gost89_avx2_wipe(&st->tbl128, sizeof(st->tbl128));
+    } else {
+        gost89_avx2_wipe(st->rk, sizeof(st->rk));
+        gost89_avx2_wipe(&st->tbl, sizeof(st->tbl));
+    }
 }
 
 /*
- * Process up to 64 blocks: one AVX-512 pass, or AVX2 passes of 32 blocks
- * where a partial group is padded in a local buffer.
+ * Process up to 64 blocks: one AVX-512 pass, one pass of the 16-block
+ * kernel, or AVX2 passes of 32 blocks. Partial passes are padded in a
+ * local buffer.
  */
 GOST89_AVX2_TARGET
 static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
@@ -412,6 +446,21 @@ static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
         return;
     }
 # endif
+    if (st->k128) {
+        /* blocks <= 16 */
+        if (blocks == GOST89_AVX2_K128_BLOCKS) {
+            gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule, magma,
+                                     in, out);
+            return;
+        }
+        memset(buf, 0, GOST89_AVX2_K128_BLOCKS * 8);
+        memcpy(buf, in, blocks * 8);
+        gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule, magma,
+                                 buf, buf);
+        memcpy(out, buf, blocks * 8);
+        gost89_avx2_wipe(buf, GOST89_AVX2_K128_BLOCKS * 8);
+        return;
+    }
     for (; blocks > 0; blocks -= n) {
         n = blocks < GOST89_AVX2_PARALLEL_BLOCKS ? blocks
             : GOST89_AVX2_PARALLEL_BLOCKS;
@@ -451,7 +500,7 @@ static void gost89_avx2_blocks(gost_ctx * c, const byte * in, byte * out,
         return;
     }
 
-    gost89_avx2_init(c, &st);
+    gost89_avx2_init(c, &st, blocks);
     for (; blocks > 0; blocks -= n) {
         n = blocks < GOST89_AVX2_CHUNK_BLOCKS ? blocks
             : GOST89_AVX2_CHUNK_BLOCKS;
@@ -491,7 +540,7 @@ static void gost89_avx2_dec_cbc(gost_ctx * c, byte * iv, const byte * in,
     byte buf[GOST89_AVX2_CHUNK_BYTES];
     size_t n, i;
 
-    gost89_avx2_init(c, &st);
+    gost89_avx2_init(c, &st, blocks);
     for (; blocks > 0; blocks -= n) {
         n = blocks < GOST89_AVX2_CHUNK_BLOCKS ? blocks
             : GOST89_AVX2_CHUNK_BLOCKS;
@@ -533,7 +582,7 @@ static void gost89_avx2_ctr(gost_ctx * c, byte * iv, const byte * in,
     int j;
     unsigned long long ctr = 0;
 
-    gost89_avx2_init(c, &st);
+    gost89_avx2_init(c, &st, blocks);
 # ifdef GOST89_AVX512
     if (st.avx512) {
         /* counters are generated in registers, no buffer is needed */

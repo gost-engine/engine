@@ -27,8 +27,12 @@
 /* Number of blocks processed in parallel by one AVX2 pass */
 # define GOST89_AVX2_PARALLEL_BLOCKS 32
 
-/* Do not use AVX2 path for shorter inputs */
-# define GOST89_AVX2_MIN_BLOCKS 8
+/*
+ * Do not use AVX2 path for shorter inputs: inputs of up to 16 blocks take
+ * one pass of the 16-block kernel (gost89_x86_128_kernel.h), which costs as
+ * much as about 3 blocks of the table code
+ */
+# define GOST89_AVX2_MIN_BLOCKS 4
 
 /* Blocks buffered at once by CBC and CTR helpers (one AVX-512 pass) */
 # define GOST89_AVX2_CHUNK_BLOCKS 64
