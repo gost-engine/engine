@@ -17,6 +17,8 @@ const GRASSHOPPER_HW* grasshopper_hw(void) {
     if (hw == &grasshopper_hw_unset) {
 #if defined(GOST_HW_X86_64)
         hw = grasshopper_hw_x86_64();
+#elif defined(GOST_HW_AARCH64)
+        hw = grasshopper_hw_aarch64();
 #else
         hw = NULL;
 #endif

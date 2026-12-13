@@ -51,6 +51,9 @@ GOST_INTERNAL const GRASSHOPPER_HW* grasshopper_hw(void);
 #if defined(GOST_HW_X86_64)
 GOST_INTERNAL const GRASSHOPPER_HW* grasshopper_hw_x86_64(void);
 #endif
+#if defined(GOST_HW_AARCH64)
+GOST_INTERNAL const GRASSHOPPER_HW* grasshopper_hw_aarch64(void);
+#endif
 
 #if defined(__cplusplus)
 }

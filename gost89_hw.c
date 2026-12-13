@@ -20,6 +20,8 @@ const GOST89_HW *gost89_hw(void)
     if (hw == &gost89_hw_unset) {
 #if defined(GOST_HW_X86_64)
         hw = gost89_hw_x86_64();
+#elif defined(GOST_HW_AARCH64)
+        hw = gost89_hw_aarch64();
 #else
         hw = NULL;
 #endif

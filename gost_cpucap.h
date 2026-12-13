@@ -36,6 +36,19 @@
 /* FMA3, double-precision fused multiply-add */
 # define GOST_CPUCAP_X86_FMA         (1U << 11)
 
+/*
+ * AArch64 (arch/aarch64/), from the HWCAP bits of the kernel (or the
+ * sysctl features on macOS): Advanced SIMD (NEON), the 64-bit
+ * polynomial multiplication PMULL (FEAT_PMULL), EOR3 (FEAT_SHA3), SVE2
+ * (with the kernel support of the registers) and its 128-bit result
+ * PMULLB/PMULLT (FEAT_SVE_PMULL128)
+ */
+# define GOST_CPUCAP_ARM_NEON        (1U << 0)
+# define GOST_CPUCAP_ARM_PMULL       (1U << 1)
+# define GOST_CPUCAP_ARM_SHA3        (1U << 2)
+# define GOST_CPUCAP_ARM_SVE2        (1U << 3)
+# define GOST_CPUCAP_ARM_SVE2_PMULL  (1U << 4)
+
 /* set in gost_cpucap_value once it holds the features */
 # define GOST_CPUCAP_INIT            (1U << 31)
 
@@ -78,6 +91,9 @@ GOST_INTERNAL unsigned int gost_cpucap_init(void);
 
 # if defined(GOST_HW_X86_64)
 GOST_INTERNAL unsigned int gost_cpucap_x86_64(void);
+# endif
+# if defined(GOST_HW_AARCH64)
+GOST_INTERNAL unsigned int gost_cpucap_aarch64(void);
 # endif
 
 #endif
