@@ -1,14 +1,15 @@
-name: CI (CPU variants)
+name: CI (x86-64 CPU variants)
 
-# Test coverage of every architecture-specific code path (arch/README.md),
-# whatever CPU the runner has:
+# Test coverage of every x86-64 code path (arch/README.md), whatever CPU
+# the runner has:
 #  - cpucap-levels: the runner's CPU, with its features masked by
 #    GOST_CPUCAP down to the generic code;
-#  - build-variants: builds without (some of) the x86-64 code, with register
-#    clearing, and the generic code on Linux aarch64;
-#  - sde: the AVX2, GFNI, AVX-512, VPCLMULQDQ, IFMA, AVX-IFMA and FMA code
-#    on CPUs emulated by Intel SDE, each checked to select the expected code (test_hw), so a
-#    path cannot be skipped unnoticed.
+#  - build-variants: builds without (some of) the x86-64 code, and with
+#    register clearing;
+#  - sde: the SSSE3, AVX2, GFNI, AVX-512, VPCLMULQDQ, IFMA, AVX-IFMA and FMA
+#    code on CPUs emulated by Intel SDE, each checked to select the expected
+#    code (test_hw), so a path cannot be skipped unnoticed.
+# The AArch64 code is tested by hw-arm64.yml.
 
 on:
     push:
@@ -36,13 +37,13 @@ jobs:
                 cc: [gcc, clang]
         env:
             CC: ${{ matrix.cc }}
-            # generic, PCLMULQDQ, AVX2, + GFNI and VPCLMULQDQ, AVX-512
-            # without VBMI and IFMA, AVX-512 without IFMA, AVX2 with FMA
-            # (the FMA elliptic curve code), AVX-512 with FMA without IFMA
-            # (and unmasked)
-            GOST_CPUCAP_LEVELS: "0 3 7 1f e7 1ff 807 9ff"
+            # generic, SSSE3, + PCLMULQDQ, AVX2, + GFNI and VPCLMULQDQ,
+            # AVX-512 without VBMI and IFMA, AVX-512 without IFMA, AVX2 with
+            # FMA (the FMA elliptic curve code), AVX-512 with FMA without
+            # IFMA (and unmasked)
+            GOST_CPUCAP_LEVELS: "0 1 3 7 1f e7 1ff 807 9ff"
             # the architecture-specific code is off by default
-            GOST_CMAKE_ARGS: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
         steps:
             - uses: actions/checkout@v4
               with:
@@ -53,28 +54,26 @@ jobs:
             - run: .github/script.sh
 
     build-variants:
-        runs-on: ${{ matrix.os }}
+        runs-on: ubuntu-latest
         strategy:
             fail-fast: false
             matrix:
                 include:
                     - name: generic
-                      os: ubuntu-latest
-                      cmake: -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=OFF
+                      cmake: -DGOST_ENABLE_SSSE3=OFF -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=OFF
                       expect: magma=generic kuznyechik=generic mgm=generic streebog=generic gost94=generic ec=generic
+                    # every x86-64 runner has SSSE3 and PCLMULQDQ
+                    - name: ssse3-only
+                      cmake: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=OFF
+                      expect: magma=ssse3 kuznyechik=ssse3 mgm=pclmul streebog=generic gost94=ssse3 ec=generic
+                    - name: no-ssse3
+                      cmake: -DGOST_ENABLE_SSSE3=OFF -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
                     - name: no-avx512
-                      os: ubuntu-latest
-                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=OFF
+                      cmake: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=OFF
                     - name: no-avx2
-                      os: ubuntu-latest
-                      cmake: -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=ON
+                      cmake: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=OFF -DGOST_ENABLE_AVX512=ON
                     - name: wipe-regs
-                      os: ubuntu-latest
-                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON -DGOST_SIMD_WIPE_REGS=ON
-                    - name: aarch64
-                      os: ubuntu-24.04-arm
-                      cmake: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
-                      expect: magma=generic kuznyechik=generic mgm=generic streebog=generic gost94=generic ec=generic
+                      cmake: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON -DGOST_SIMD_WIPE_REGS=ON
         name: build-variants (${{ matrix.name }})
         env:
             GOST_CMAKE_ARGS: ${{ matrix.cmake }}
@@ -92,6 +91,12 @@ jobs:
             fail-fast: false
             matrix:
                 include:
+                    # Sandy Bridge: AVX without AVX2, PCLMULQDQ
+                    - cpu: snb
+                      expect: magma=ssse3 kuznyechik=ssse3 mgm=pclmul streebog=generic gost94=ssse3 ec=generic
+                    # Silvermont (Atom): SSE4.2, PCLMULQDQ, no AVX
+                    - cpu: slm
+                      expect: magma=ssse3 kuznyechik=ssse3 mgm=pclmul streebog=generic gost94=ssse3 ec=generic
                     # Haswell: AVX2, FMA, PCLMULQDQ
                     - cpu: hsw
                       expect: magma=avx2 kuznyechik=avx2 mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
@@ -115,7 +120,7 @@ jobs:
                       expect: magma=avx512 kuznyechik=avx512 mgm=avx512 streebog=avx512 gost94=avx2 ec=avx512-ifma
         name: sde (${{ matrix.cpu }})
         env:
-            GOST_CMAKE_ARGS: -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
             GOST_TEST_HW_EXPECT: ${{ matrix.expect }}
         steps:
             - uses: actions/checkout@v4

@@ -1,12 +1,14 @@
 /*
  * Kuznyechik for x86-64: AVX2 (gost_grasshopper_avx2.c, with GFNI when
  * present), which uses AVX-512 (gost_grasshopper_avx512.c) when present;
- * single blocks with AVX-512 too
+ * single blocks with AVX-512 too; SSSE3 (gost_grasshopper_ssse3.c) on CPUs
+ * without AVX2
  * This file is distributed under the same license as OpenSSL
  */
 #include "gost_grasshopper_hw.h"
 #include "gost_grasshopper_avx2.h"
 #include "gost_grasshopper_avx512.h"
+#include "gost_grasshopper_ssse3.h"
 #include "gost_cpucap.h"
 
 #if defined(GRASSHOPPER_AVX2)
@@ -40,23 +42,34 @@ static const GRASSHOPPER_HW grasshopper_hw_avx512 =
 # endif
 #endif
 
+#if defined(GRASSHOPPER_SSSE3)
+static const GRASSHOPPER_HW grasshopper_hw_ssse3 = {
+    "ssse3", GRASSHOPPER_SSSE3_MIN_BLOCKS, grasshopper_encrypt_blocks_ssse3,
+    grasshopper_decrypt_blocks_ssse3, grasshopper_cbc_decrypt_blocks_ssse3,
+    grasshopper_ctr_blocks_ssse3, NULL, NULL
+};
+#endif
+
 const GRASSHOPPER_HW* grasshopper_hw_x86_64(void) {
 #if defined(GRASSHOPPER_AVX2)
-    if (!grasshopper_avx2_supported()) {
-        return NULL;
-    }
+    if (grasshopper_avx2_supported()) {
 # if defined(GRASSHOPPER_AVX512)
-    if (grasshopper_avx512_supported()) {
-        return &grasshopper_hw_avx512;
-    }
+        if (grasshopper_avx512_supported()) {
+            return &grasshopper_hw_avx512;
+        }
 # endif
 # if defined(GRASSHOPPER_AVX2_GFNI)
-    if (GOST_CPUCAP_HAS(GOST_CPUCAP_X86_GFNI)) {
-        return &grasshopper_hw_avx2_gfni;
-    }
+        if (GOST_CPUCAP_HAS(GOST_CPUCAP_X86_GFNI)) {
+            return &grasshopper_hw_avx2_gfni;
+        }
 # endif
-    return &grasshopper_hw_avx2;
-#else
-    return NULL;
+        return &grasshopper_hw_avx2;
+    }
 #endif
+#if defined(GRASSHOPPER_SSSE3)
+    if (grasshopper_ssse3_supported()) {
+        return &grasshopper_hw_ssse3;
+    }
+#endif
+    return NULL;
 }
