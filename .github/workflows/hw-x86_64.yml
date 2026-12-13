@@ -86,16 +86,22 @@ jobs:
             - run: .github/script.sh
 
     sde:
-        runs-on: ubuntu-latest
+        # The Ubuntu 26.04 runner image (ubuntu-latest) is built for
+        # x86-64-v3: its dynamic loader already uses AVX and BMI2, so SDE
+        # stops every process on CPUs without AVX2. Those CPUs run on
+        # Ubuntu 24.04, whose packages target the baseline x86-64.
+        runs-on: ${{ matrix.os || 'ubuntu-latest' }}
         strategy:
             fail-fast: false
             matrix:
                 include:
                     # Sandy Bridge: AVX without AVX2, PCLMULQDQ
                     - cpu: snb
+                      os: ubuntu-24.04
                       expect: magma=ssse3 kuznyechik=ssse3 mgm=pclmul streebog=generic gost94=ssse3 ec=generic
                     # Silvermont (Atom): SSE4.2, PCLMULQDQ, no AVX
                     - cpu: slm
+                      os: ubuntu-24.04
                       expect: magma=ssse3 kuznyechik=ssse3 mgm=pclmul streebog=generic gost94=ssse3 ec=generic
                     # Haswell: AVX2, FMA, PCLMULQDQ
                     - cpu: hsw
