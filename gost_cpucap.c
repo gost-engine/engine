@@ -48,6 +48,8 @@ static void gost_cpucap_detect(void)
 
 #if defined(GOST_HW_X86_64)
     cap = gost_cpucap_x86_64();
+#elif defined(GOST_HW_AARCH64)
+    cap = gost_cpucap_aarch64();
 #endif
     env = gost_cpucap_getenv();
     if (env != NULL && *env != '\0')
