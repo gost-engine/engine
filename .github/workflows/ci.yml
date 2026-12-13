@@ -81,6 +81,21 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
+    # No ASAN here: SKIP_PERL_TESTS is set when ASAN is enabled, so the
+    # perl test suites (05-tls13.t, 06-tls12.t, etc.) would not run.
+    gcc-provider-openssl-3-6-0-patch-noasan:
+        runs-on: ubuntu-latest
+        if: ${{ github.event_name != 'schedule' }}
+        env:
+            PATCH_OPENSSL: 1
+            GOST_BUILD_ENGINE: OFF
+        steps:
+            - uses: actions/checkout@v2
+              with:
+                  submodules: true
+            - run: .github/before_script.sh
+            - run: .github/script.sh
+
     macos-provider-openssl-3-6-0-patch:
         runs-on: macos-latest
         if: ${{ github.event_name != 'schedule' }}

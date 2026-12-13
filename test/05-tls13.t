@@ -25,8 +25,10 @@ my @tests = make_test_plan($config_dir);
 
 unless ($run_extended) {
     note("Set GOST_TEST_RUN_EXTENDED=1 to run all combinations in the test");
-    @tests = ($tests[rand @tests]);
+    @tests = ($tests[rand @tests]) if @tests;
 }
+
+skip_all('No enabled test configs') unless @tests;
 
 plan tests => scalar @tests;
 

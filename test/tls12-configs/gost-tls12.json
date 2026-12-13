@@ -1,0 +1,54 @@
+[
+  {
+    "name": "GOST TLS 1.2",
+    "skip": false,
+    "host": "testgost2012.cryptopro.ru",
+    "port": 443,
+    "ciphersuites": [
+      "GOST2012-MAGMA-MAGMAOMAC",
+      "GOST2012-KUZNYECHIK-KUZNYECHIKOMAC"
+    ],
+    "user": [
+      {
+        "_comment": "sigalg is not used by the test itself, it only labels the temporary cert/key files. May be left empty.",
+        "sigalg": "",
+        "key": [
+          "-----BEGIN PRIVATE KEY-----",
+          "MGgCAQAwIQYIKoUDBwEBAQIwFQYJKoUDBwECAQIBBggqhQMHAQECAwRAhH4DaFts",
+          "DuFp0k6BTmn1QgbiM0tujAE0KQHDc0b0JOL08Gi+e9kbV20Do3EO0ipBc9TZ790f",
+          "7bkGO/sRZMGQ2w==",
+          "-----END PRIVATE KEY-----"
+        ],
+        "cert": [
+          "-----BEGIN CERTIFICATE-----",
+          "MIIElTCCBEKgAwIBAgIQAdx4p4dFnHAAAQf0AAUAATAKBggqhQMHAQEDAjCB6jEs",
+          "MCoGA1UECQwj0YPQuy7QntGC0YDQsNC00L3QsNGPLCAy0JEg0YHRgtGALjExCzAJ",
+          "BgNVBAYTAlJVMRkwFwYDVQQHDBDQsy4g0JzQvtGB0LrQstCwMTAwLgYDVQQLDCfQ",
+          "o9C00L7RgdGC0L7QstC10YDRj9GO0YnQuNC5INGG0LXQvdGC0YAxLzAtBgNVBAoM",
+          "JtCi0LXRgdGC0L7QstGL0Lkg0KPQpiDQmNC90YTQvtCi0LXQmtChMS8wLQYDVQQD",
+          "DCbQotC10YHRgtC+0LLRi9C5INCj0KYg0JjQvdGE0L7QotC10JrQoTAeFw0yNTEy",
+          "MjkwOTQzMDBaFw0yNjEyMDkyMDU5NTlaMBUxEzARBgNVBAMMCk5ldyBVc2VyIDEw",
+          "gaowIQYIKoUDBwEBAQIwFQYJKoUDBwECAQIBBggqhQMHAQECAwOBhAAEgYAz3YfL",
+          "uQEjyWww/hpJAd+JQ6VVpAqeVObTV0v1TcMGSUf8Zvs62WJlXZdgoXY+uyzpPa6+",
+          "0RjDF8P2fJf0S6LTMjeN3PZfBHXPKHWnFOSF5kGBX0Bov7Ly/h6wfqhfgCICLjdJ",
+          "u9yitMiO64SfGykTZvXFWnKQH0iIKySkLBNeF4EJADAwMDUwMDAxo4ICPzCCAjsw",
+          "HQYDVR0OBBYEFGqHbIjR5Dd8d60r7iHR6asnqih8MB0GA1UdIAQWMBQwCAYGKoUD",
+          "ZHEBMAgGBiqFA2RxAjAZBgUqhQNkbwQQDA5WaVBOZXQgQ1NQIDQuNDCBswYFKoUD",
+          "ZHAEgakwgaYMDlZpUE5ldCBDU1AgNC40DCbQotC10YHRgtC+0LLRi9C5INCj0KYg",
+          "0JjQvdGE0L7QotC10JrQoQw20JfQsNC60LvRjtGH0LXQvdC40LUg4oSWMTQ5LzMv",
+          "Mi8xLTIwNTkg0L7RgiAxNy4wOC4yMDIyDDTQl9Cw0LrQu9GO0YfQtdC90LjQtSDi",
+          "hJYgMTQ5LzcvNi0yNTIg0L7RgiAwNC4wNy4yMDIzMIIBKAYDVR0jBIIBHzCCARuA",
+          "FItmsnK+oLcQUxEC9wl5V1d9mFMyoYHwpIHtMIHqMSwwKgYDVQQJDCPRg9C7LtCe",
+          "0YLRgNCw0LTQvdCw0Y8sIDLQkSDRgdGC0YAuMTELMAkGA1UEBhMCUlUxGTAXBgNV",
+          "BAcMENCzLiDQnNC+0YHQutCy0LAxMDAuBgNVBAsMJ9Cj0LTQvtGB0YLQvtCy0LXR",
+          "gNGP0Y7RidC40Lkg0YbQtdC90YLRgDEvMC0GA1UECgwm0KLQtdGB0YLQvtCy0YvQ",
+          "uSDQo9CmINCY0L3RhNC+0KLQtdCa0KExLzAtBgNVBAMMJtCi0LXRgdGC0L7QstGL",
+          "0Lkg0KPQpiDQmNC90YTQvtCi0LXQmtChghAB3Fk3iuBIYAAA+4wABQABMAoGCCqF",
+          "AwcBAQMCA0EA5Rmfjnf+eCpeaXPSrxxjMEwKfLJDcBTmAnj2TDQRgbrKPtt2OG99",
+          "OXqRGMlZhWx4n0sXif5H9teHrIkJTSFqQg==",
+          "-----END CERTIFICATE-----"
+        ]
+      }
+    ]
+  }
+]

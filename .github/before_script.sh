@@ -40,7 +40,15 @@ git describe --always --long
 
 PREFIX=$HOME/opt
 
-${SETARCH-} ./config shared -d --prefix=$PREFIX --libdir=lib --openssldir=$PREFIX ${USE_RPATH:+-Wl,-rpath=$PREFIX/lib}
+# Sanitizer jobs (ASAN env var set, value "-DASAN=1") need an instrumented
+# OpenSSL: otherwise the CLI cannot dlopen the instrumented provider module
+# ("undefined symbol: __asan_option_...").
+SANITIZER=
+if [ -n "${ASAN-}" ]; then
+    SANITIZER=enable-asan
+fi
+
+${SETARCH-} ./config shared -d $SANITIZER --prefix=$PREFIX --libdir=lib --openssldir=$PREFIX ${USE_RPATH:+-Wl,-rpath=$PREFIX/lib}
 ${SETARCH-} make -s -j$(nproc) build_libs
 ${SETARCH-} make -s -j$(nproc) build_programs
 make -s install_sw
