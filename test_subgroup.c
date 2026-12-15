@@ -225,10 +225,12 @@ static void test_signature_exact_length(void)
 }
 
 /*
- * The cache of passed subgroup checks is shared by all engine and provider
- * instances: the teardown of one (free_cached_groups()) must not free its
- * lock under another one using it. Readers check a key (cache hits) while
- * the main thread starts and tears down instances.
+ * The EC caches (parameter set groups, passed subgroup checks) are shared
+ * by all engine and provider instances: the teardown of one
+ * (free_cached_groups()) must not free them under another one using them.
+ * Readers check a key (cache hits) and build keys of the parameter sets
+ * sharing a cached group (each key must get its own curve name) while the
+ * main thread starts and tears down instances.
  */
 #define CACHE_READERS 2
 #define CACHE_ROUNDS 2000
@@ -237,6 +239,12 @@ struct cache_reader {
     const EC_GROUP *group;
     const EC_POINT *pub;
     int failed;
+};
+
+/* tc26 256-bit paramSetB is CryptoPro paramSet A under another name */
+static const int cache_nids[2] = {
+    NID_id_tc26_gost_3410_2012_256_paramSetB,
+    NID_id_GostR3410_2001_CryptoPro_A_ParamSet
 };
 
 #if defined(_WIN32)
@@ -248,9 +256,17 @@ static void *cache_reader_run(void *arg)
     struct cache_reader *r = arg;
     int i;
 
-    for (i = 0; i < CACHE_ROUNDS; i++)
+    for (i = 0; i < CACHE_ROUNDS; i++) {
+        int nid = cache_nids[i & 1];
+        EC_KEY *k = EC_KEY_new();
+
         if (gost_ec_pub_key_subgroup_check(r->group, r->pub) != 1)
             r->failed = 1;
+        if (k == NULL || !fill_GOST_EC_params(k, nid)
+            || EC_GROUP_get_curve_name(EC_KEY_get0_group(k)) != nid)
+            r->failed = 1;
+        EC_KEY_free(k);
+    }
     return 0;
 }
 
@@ -265,7 +281,7 @@ static void test_cache_shared_by_instances(void)
 #endif
     int i;
 
-    printf("Subgroup check cache survives instance teardowns:");
+    printf("EC caches survive instance teardowns:");
 
     for (i = 0; i < CACHE_READERS; i++) {
         ec[i] = EC_KEY_new();
