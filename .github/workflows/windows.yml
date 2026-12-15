@@ -7,8 +7,8 @@ jobs:
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}-${{ steps.patches.outputs.id }}-${{ steps.workflow.outputs.id }}
         steps:
-            - uses: actions/checkout@v2
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
+            - uses: actions/checkout@v7
               with:
                   repository: openssl/openssl
                   path: openssl
@@ -20,7 +20,7 @@ jobs:
               id: patches
             - run: echo "id=$(git rev-parse HEAD:.github/workflows/windows.yml)" >> $env:GITHUB_OUTPUT
               id: workflow
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: cache
               with:
                   path: openssl/_dest
@@ -47,8 +47,8 @@ jobs:
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}
         steps:
-            - uses: actions/checkout@v2
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
+            - uses: actions/checkout@v7
               with:
                   repository: openssl/openssl
                   path: openssl
@@ -56,7 +56,7 @@ jobs:
                   fetch-depth: 0
             - run: echo "::set-output name=head::$(git -C openssl describe --always --long)"
               id: openssl
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: cache
               with:
                   path: openssl/_dest
@@ -76,8 +76,8 @@ jobs:
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}-${{ steps.patches.outputs.id }}-${{ steps.workflow.outputs.id }}
         steps:
-            - uses: actions/checkout@v2
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
+            - uses: actions/checkout@v7
               with:
                   repository: openssl/openssl
                   path: openssl
@@ -89,7 +89,7 @@ jobs:
               id: patches
             - run: echo "id=$(git rev-parse HEAD:.github/workflows/windows.yml)" >> $env:GITHUB_OUTPUT
               id: workflow
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: cache
               with:
                   path: openssl/_dest
@@ -112,8 +112,8 @@ jobs:
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}
         steps:
-            - uses: actions/checkout@v2
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
+            - uses: actions/checkout@v7
               with:
                   repository: openssl/openssl
                   path: openssl
@@ -121,7 +121,7 @@ jobs:
                   fetch-depth: 0
             - run: echo "::set-output name=head::$(git -C openssl describe --always --long)"
               id: openssl
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: cache
               with:
                   path: openssl/_dest
@@ -140,10 +140,10 @@ jobs:
         needs: msvc-openssl-3-6-0
         runs-on: windows-latest
         steps:
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-6-0.outputs.openssl-head }}
@@ -160,10 +160,10 @@ jobs:
         needs: msvc-openssl-3-6-0-patch
         runs-on: windows-latest
         steps:
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-6-0-patch.outputs.openssl-head }}
@@ -188,10 +188,10 @@ jobs:
         needs: msvc-openssl-4-0-0
         runs-on: windows-latest
         steps:
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-4-0-0.outputs.openssl-head }}
@@ -208,10 +208,10 @@ jobs:
         needs: msvc-openssl-master
         runs-on: windows-latest
         steps:
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v7
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-master.outputs.openssl-head }}
