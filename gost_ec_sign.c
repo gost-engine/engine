@@ -9,7 +9,9 @@
 #include "gost_lcl.h"
 #include "gost_ecp_hw.h"
 #include "gost_ec_modinv.h"
+#include <stdlib.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
@@ -60,13 +62,13 @@ static R3410_ec_params *gost_nid2params(int nid)
     return NULL;
 }
 
-static void subgroup_cache_free(void);
+static void subgroup_cache_clear(void);
 
 void free_cached_groups()
 {
     R3410_ec_params *params;
 
-    subgroup_cache_free();
+    subgroup_cache_clear();
 
     /* Search nid in 2012 paramset */
     params = R3410_2012_512_paramset;
@@ -339,9 +341,15 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
  * on the curve and the point. Entries are replaced in turn; a key not found
  * is checked again. Only public data is kept.
  *
- * The lock lives from init_cached_groups() (engine bind, provider init) to
- * free_cached_groups() (engine destroy, provider teardown); without it the
- * cache is not used.
+ * The cache is shared by every engine and provider instance in the process
+ * (several library contexts can load the provider, each is torn down on
+ * its own), so its lock is not owned by any of them: it is created once
+ * on first use and lives until the library is unloaded (atexit() handlers
+ * of a shared library run when it is unloaded, at exit if it never is).
+ * Freeing it in a teardown would free it under another instance using
+ * the cache. A teardown only empties the cache, under the lock: NIDs of
+ * a new instance need not be the old ones. Without the lock (allocation
+ * failure) the cache is not used.
  */
 #define SUBGROUP_CACHE_SIZE 16
 static struct {
@@ -351,47 +359,80 @@ static struct {
 } subgroup_cache[SUBGROUP_CACHE_SIZE];
 static unsigned int subgroup_cache_next;
 static CRYPTO_RWLOCK *subgroup_cache_lock;
+static CRYPTO_ONCE subgroup_cache_once = CRYPTO_ONCE_STATIC_INIT;
 
-void init_cached_groups(void)
+/*
+ * Library unload or process exit. Engine and provider teardowns at exit
+ * (OPENSSL_cleanup() was registered earlier, so it runs later) find no
+ * lock and do nothing.
+ */
+static void subgroup_cache_lock_free(void)
 {
-    if (subgroup_cache_lock == NULL)
-        subgroup_cache_lock = CRYPTO_THREAD_lock_new();
+    CRYPTO_RWLOCK *lock = subgroup_cache_lock;
+
+    subgroup_cache_lock = NULL;
+    CRYPTO_THREAD_lock_free(lock);
 }
 
-static void subgroup_cache_free(void)
+static void subgroup_cache_lock_new(void)
 {
-    CRYPTO_THREAD_lock_free(subgroup_cache_lock);
-    subgroup_cache_lock = NULL;
+    subgroup_cache_lock = CRYPTO_THREAD_lock_new();
+    /* if the handler cannot be registered, the lock is never freed */
+    if (subgroup_cache_lock != NULL)
+        (void)atexit(subgroup_cache_lock_free);
+}
+
+static CRYPTO_RWLOCK *subgroup_cache_get_lock(void)
+{
+    if (!CRYPTO_THREAD_run_once(&subgroup_cache_once, subgroup_cache_lock_new))
+        return NULL;
+    return subgroup_cache_lock;
+}
+
+/* Engine bind, provider init: create the lock before the first use */
+void init_cached_groups(void)
+{
+    (void)subgroup_cache_get_lock();
+}
+
+/* Engine destroy, provider teardown: forget the keys, keep the lock */
+static void subgroup_cache_clear(void)
+{
+    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
+
+    if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
+        return;
     memset(subgroup_cache, 0, sizeof(subgroup_cache));
     subgroup_cache_next = 0;
+    CRYPTO_THREAD_unlock(lock);
 }
 
 static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
 {
+    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
     int i, found = 0;
 
-    if (subgroup_cache_lock == NULL
-        || !CRYPTO_THREAD_read_lock(subgroup_cache_lock))
+    if (lock == NULL || !CRYPTO_THREAD_read_lock(lock))
         return 0;
     for (i = 0; i < SUBGROUP_CACHE_SIZE && !found; i++)
         found = subgroup_cache[i].nid == nid && subgroup_cache[i].len == len
             && memcmp(subgroup_cache[i].pt, pt, len) == 0;
-    CRYPTO_THREAD_unlock(subgroup_cache_lock);
+    CRYPTO_THREAD_unlock(lock);
     return found;
 }
 
 static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
 {
+    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
     unsigned int i;
 
-    if (subgroup_cache_lock == NULL
-        || !CRYPTO_THREAD_write_lock(subgroup_cache_lock))
+    if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
         return;
     i = subgroup_cache_next++ % SUBGROUP_CACHE_SIZE;
     subgroup_cache[i].nid = nid;
     subgroup_cache[i].len = len;
     memcpy(subgroup_cache[i].pt, pt, len);
-    CRYPTO_THREAD_unlock(subgroup_cache_lock);
+    CRYPTO_THREAD_unlock(lock);
 }
 
 /*
