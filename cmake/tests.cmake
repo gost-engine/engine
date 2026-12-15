@@ -175,7 +175,13 @@ if(TLS13_PATCHED_OPENSSL)
 endif()
 
 add_unit_test(NAME test_curves)
-add_unit_test(NAME test_subgroup)
+# the cache test of test_subgroup runs threads
+find_package(Threads REQUIRED)
+add_unit_test(NAME test_subgroup
+              LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests
+                        Threads::Threads)
+# with the cache lock freed under its users it hangs: fail instead of waiting
+set_tests_properties(test_subgroup PROPERTIES TIMEOUT 300)
 add_unit_test(NAME test_gost89)
 add_unit_test(NAME test_gosthash)
 add_unit_test(NAME test_gosthash2012)

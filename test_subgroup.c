@@ -20,6 +20,11 @@
 #include <openssl/x509.h>
 #include <string.h>
 #include <stdlib.h>
+#if defined(_WIN32)
+# include <windows.h>
+#else
+# include <pthread.h>
+#endif
 
 #define T(e) \
     if (!(e)) { \
@@ -219,12 +224,93 @@ static void test_signature_exact_length(void)
     printf(cGREEN "  passed" cNORM "\n");
 }
 
+/*
+ * The cache of passed subgroup checks is shared by all engine and provider
+ * instances: the teardown of one (free_cached_groups()) must not free its
+ * lock under another one using it. Readers check a key (cache hits) while
+ * the main thread starts and tears down instances.
+ */
+#define CACHE_READERS 2
+#define CACHE_ROUNDS 2000
+
+struct cache_reader {
+    const EC_GROUP *group;
+    const EC_POINT *pub;
+    int failed;
+};
+
+#if defined(_WIN32)
+static DWORD WINAPI cache_reader_run(LPVOID arg)
+#else
+static void *cache_reader_run(void *arg)
+#endif
+{
+    struct cache_reader *r = arg;
+    int i;
+
+    for (i = 0; i < CACHE_ROUNDS; i++)
+        if (gost_ec_pub_key_subgroup_check(r->group, r->pub) != 1)
+            r->failed = 1;
+    return 0;
+}
+
+static void test_cache_shared_by_instances(void)
+{
+    EC_KEY *ec[CACHE_READERS];
+    struct cache_reader r[CACHE_READERS];
+#if defined(_WIN32)
+    HANDLE th[CACHE_READERS];
+#else
+    pthread_t th[CACHE_READERS];
+#endif
+    int i;
+
+    printf("Subgroup check cache survives instance teardowns:");
+
+    for (i = 0; i < CACHE_READERS; i++) {
+        ec[i] = EC_KEY_new();
+        T(ec[i] != NULL);
+        T(fill_GOST_EC_params(ec[i], NID_id_tc26_gost_3410_2012_256_paramSetA));
+        T(gost_ec_keygen(ec[i]));
+        r[i].group = EC_KEY_get0_group(ec[i]);
+        r[i].pub = EC_KEY_get0_public_key(ec[i]);
+        r[i].failed = 0;
+    }
+
+    init_cached_groups();
+    for (i = 0; i < CACHE_READERS; i++) {
+#if defined(_WIN32)
+        th[i] = CreateThread(NULL, 0, cache_reader_run, &r[i], 0, NULL);
+        T(th[i] != NULL);
+#else
+        T(pthread_create(&th[i], NULL, cache_reader_run, &r[i]) == 0);
+#endif
+    }
+    /* instances come and go; the keys own their groups */
+    for (i = 0; i < CACHE_ROUNDS; i++) {
+        init_cached_groups();
+        free_cached_groups();
+    }
+    for (i = 0; i < CACHE_READERS; i++) {
+#if defined(_WIN32)
+        T(WaitForSingleObject(th[i], INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(th[i]);
+#else
+        T(pthread_join(th[i], NULL) == 0);
+#endif
+        T(!r[i].failed);
+        EC_KEY_free(ec[i]);
+    }
+    printf(cGREEN "  passed" cNORM "\n");
+}
+
 int main(void)
 {
     test_verify_rejects_small_order();
     test_decode_rejects_small_order();
     test_legit_roundtrip_cofactor4();
     test_signature_exact_length();
+    test_cache_shared_by_instances();
     printf("All subgroup check tests passed\n");
     return 0;
 }
