@@ -45,7 +45,7 @@ jobs:
             # the architecture-specific code is off by default
             GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   submodules: true
             - name: CPU
@@ -79,7 +79,7 @@ jobs:
             GOST_CMAKE_ARGS: ${{ matrix.cmake }}
             GOST_TEST_HW_EXPECT: ${{ matrix.expect }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   submodules: true
             - run: .github/before_script.sh
@@ -129,10 +129,10 @@ jobs:
             GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
             GOST_TEST_HW_EXPECT: ${{ matrix.expect }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: sde-cache
               with:
                   path: ~/sde

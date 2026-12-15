@@ -17,7 +17,7 @@ jobs:
       GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
       with:
            submodules: true
 
