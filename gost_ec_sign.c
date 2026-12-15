@@ -62,29 +62,99 @@ static R3410_ec_params *gost_nid2params(int nid)
     return NULL;
 }
 
+/*
+ * Caches of the EC code: the groups of the parameter sets (params->group,
+ * built by fill_GOST_EC_params()) and the public keys that passed the
+ * subgroup check (below gost_ec_pub_key_subgroup_check()).
+ *
+ * They are shared by every engine and provider instance in the process
+ * (several library contexts can load the provider, each is torn down on
+ * its own), so their lock is not owned by any of them: it is created once
+ * on first use and lives, with the groups, until the library is unloaded
+ * (atexit() handlers of a shared library run when it is unloaded, at exit
+ * if it never is). Freeing them in a teardown would free them under
+ * another instance. A cached group is not changed after it is published,
+ * so the keys copy it concurrently. Without the lock (allocation failure)
+ * nothing is cached.
+ */
+static CRYPTO_RWLOCK *gost_ec_cache_lock;
+static CRYPTO_ONCE gost_ec_cache_once = CRYPTO_ONCE_STATIC_INIT;
+
+static void gost_ec_groups_free(R3410_ec_params *params)
+{
+    for (; params->nid != NID_undef; params++) {
+        EC_GROUP_free(params->group);
+        params->group = NULL;
+    }
+}
+
+/*
+ * Library unload or process exit. Engine and provider teardowns at exit
+ * (OPENSSL_cleanup() was registered earlier, so it runs later) find no
+ * lock and do nothing.
+ */
+static void gost_ec_cache_free(void)
+{
+    CRYPTO_RWLOCK *lock = gost_ec_cache_lock;
+
+    gost_ec_cache_lock = NULL;
+    gost_ec_groups_free(R3410_2012_512_paramset);
+    gost_ec_groups_free(R3410_2001_paramset);
+    CRYPTO_THREAD_lock_free(lock);
+}
+
+static void gost_ec_cache_lock_new(void)
+{
+    gost_ec_cache_lock = CRYPTO_THREAD_lock_new();
+    /* if the handler cannot be registered, the caches are never freed */
+    if (gost_ec_cache_lock != NULL)
+        (void)atexit(gost_ec_cache_free);
+}
+
+static CRYPTO_RWLOCK *gost_ec_cache_get_lock(void)
+{
+    if (!CRYPTO_THREAD_run_once(&gost_ec_cache_once, gost_ec_cache_lock_new))
+        return NULL;
+    return gost_ec_cache_lock;
+}
+
+/* Engine bind, provider init: create the lock before the first use */
+void init_cached_groups(void)
+{
+    (void)gost_ec_cache_get_lock();
+}
+
 static void subgroup_cache_clear(void);
 
+/*
+ * Engine destroy, provider teardown: forget the checked keys (NIDs of a
+ * new instance need not be the old ones), keep the lock and the groups
+ * (their NIDs are those of libcrypto)
+ */
 void free_cached_groups()
 {
-    R3410_ec_params *params;
-
     subgroup_cache_clear();
+}
 
-    /* Search nid in 2012 paramset */
-    params = R3410_2012_512_paramset;
-    while (params->nid != NID_undef) {
-	EC_GROUP_free(params->group);
-	params->group = NULL;
-        params++;
-    }
+/*
+ * Set the group of eckey to grp named nid. The cached group is named by
+ * its parameter set, the 256-bit tc26 sets B-D share it with CryptoPro
+ * A-C: for them the key gets a renamed copy, the cached group is not
+ * changed.
+ */
+static int gost_ec_key_set_group(EC_KEY *eckey, const EC_GROUP *grp, int nid)
+{
+    EC_GROUP *named;
+    int ok;
 
-    /* Search nid in 2001 paramset */
-    params = R3410_2001_paramset;
-    while (params->nid != NID_undef) {
-	EC_GROUP_free(params->group);
-	params->group = NULL;
-        params++;
-    }
+    if (EC_GROUP_get_curve_name(grp) == nid)
+        return EC_KEY_set_group(eckey, grp);
+    if ((named = EC_GROUP_dup(grp)) == NULL)
+        return 0;
+    EC_GROUP_set_curve_name(named, nid);
+    ok = EC_KEY_set_group(eckey, named);
+    EC_GROUP_free(named);
+    return ok;
 }
 
 /*
@@ -98,6 +168,7 @@ void free_cached_groups()
 int fill_GOST_EC_params(EC_KEY *eckey, int nid)
 {
     R3410_ec_params *params = gost_nid2params(nid);
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
     EC_GROUP *grp = NULL;
     EC_POINT *P = NULL;
     BIGNUM *p = NULL, *q = NULL, *a = NULL, *b = NULL, *x = NULL, *y =
@@ -110,13 +181,18 @@ int fill_GOST_EC_params(EC_KEY *eckey, int nid)
         return 0;
     }
 
-    if (params->group) {
-        EC_GROUP_set_curve_name(params->group, nid);
-        if (!EC_KEY_set_group(eckey, params->group)) {
-            GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
-            goto end;
+    /* the cached group, copied under the lock */
+    if (lock != NULL && CRYPTO_THREAD_read_lock(lock)) {
+        int found = params->group != NULL;
+
+        if (found)
+            ok = gost_ec_key_set_group(eckey, params->group, nid);
+        CRYPTO_THREAD_unlock(lock);
+        if (found) {
+            if (!ok)
+                GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
+            return ok;
         }
-        return 1;
     }
 
     if (!(ctx = BN_CTX_new())) {
@@ -169,15 +245,28 @@ int fill_GOST_EC_params(EC_KEY *eckey, int nid)
         GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
         goto end;
     }
-    EC_GROUP_set_curve_name(grp, nid);
-    params->group = grp;
-    if (!EC_KEY_set_group(eckey, grp)) {
-        GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
-        goto end;
+    EC_GROUP_set_curve_name(grp, params->nid);
+
+    /*
+     * Publish the group unless another thread did meanwhile; set the key
+     * from the published one under the lock. Without the lock the group
+     * is only used for this key.
+     */
+    if (lock != NULL && CRYPTO_THREAD_write_lock(lock)) {
+        if (params->group == NULL) {
+            params->group = grp;
+            grp = NULL;
+        }
+        ok = gost_ec_key_set_group(eckey, params->group, nid);
+        CRYPTO_THREAD_unlock(lock);
+    } else {
+        ok = gost_ec_key_set_group(eckey, grp, nid);
     }
-    ok = 1;
+    if (!ok)
+        GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
  end:
     EC_POINT_free(P);
+    EC_GROUP_free(grp);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
     return ok;
@@ -341,15 +430,8 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
  * on the curve and the point. Entries are replaced in turn; a key not found
  * is checked again. Only public data is kept.
  *
- * The cache is shared by every engine and provider instance in the process
- * (several library contexts can load the provider, each is torn down on
- * its own), so its lock is not owned by any of them: it is created once
- * on first use and lives until the library is unloaded (atexit() handlers
- * of a shared library run when it is unloaded, at exit if it never is).
- * Freeing it in a teardown would free it under another instance using
- * the cache. A teardown only empties the cache, under the lock: NIDs of
- * a new instance need not be the old ones. Without the lock (allocation
- * failure) the cache is not used.
+ * Protected by the lock of the EC caches (see free_cached_groups()); a
+ * teardown only empties it.
  */
 #define SUBGROUP_CACHE_SIZE 16
 static struct {
@@ -358,47 +440,10 @@ static struct {
     unsigned char pt[1 + 2 * 64];
 } subgroup_cache[SUBGROUP_CACHE_SIZE];
 static unsigned int subgroup_cache_next;
-static CRYPTO_RWLOCK *subgroup_cache_lock;
-static CRYPTO_ONCE subgroup_cache_once = CRYPTO_ONCE_STATIC_INIT;
 
-/*
- * Library unload or process exit. Engine and provider teardowns at exit
- * (OPENSSL_cleanup() was registered earlier, so it runs later) find no
- * lock and do nothing.
- */
-static void subgroup_cache_lock_free(void)
-{
-    CRYPTO_RWLOCK *lock = subgroup_cache_lock;
-
-    subgroup_cache_lock = NULL;
-    CRYPTO_THREAD_lock_free(lock);
-}
-
-static void subgroup_cache_lock_new(void)
-{
-    subgroup_cache_lock = CRYPTO_THREAD_lock_new();
-    /* if the handler cannot be registered, the lock is never freed */
-    if (subgroup_cache_lock != NULL)
-        (void)atexit(subgroup_cache_lock_free);
-}
-
-static CRYPTO_RWLOCK *subgroup_cache_get_lock(void)
-{
-    if (!CRYPTO_THREAD_run_once(&subgroup_cache_once, subgroup_cache_lock_new))
-        return NULL;
-    return subgroup_cache_lock;
-}
-
-/* Engine bind, provider init: create the lock before the first use */
-void init_cached_groups(void)
-{
-    (void)subgroup_cache_get_lock();
-}
-
-/* Engine destroy, provider teardown: forget the keys, keep the lock */
 static void subgroup_cache_clear(void)
 {
-    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
 
     if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
         return;
@@ -409,7 +454,7 @@ static void subgroup_cache_clear(void)
 
 static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
 {
-    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
     int i, found = 0;
 
     if (lock == NULL || !CRYPTO_THREAD_read_lock(lock))
@@ -423,7 +468,7 @@ static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
 
 static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
 {
-    CRYPTO_RWLOCK *lock = subgroup_cache_get_lock();
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
     unsigned int i;
 
     if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
