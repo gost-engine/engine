@@ -426,9 +426,9 @@ static void gost89_avx2_done(gost89_avx2_state * st)
 }
 
 /*
- * Process up to 64 blocks: one AVX-512 pass, one pass of the 16-block
- * kernel, or AVX2 passes of 32 blocks. Partial passes are padded in a
- * local buffer.
+ * Process up to 64 blocks: one AVX-512 pass, passes of the 16-block kernel
+ * (one: it is chosen for inputs of up to 16 blocks), or AVX2 passes of 32
+ * blocks. Partial passes are padded in a local buffer.
  */
 GOST89_AVX2_TARGET
 static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
@@ -447,18 +447,27 @@ static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
     }
 # endif
     if (st->k128) {
-        /* blocks <= 16 */
-        if (blocks == GOST89_AVX2_K128_BLOCKS) {
-            gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule, magma,
-                                     in, out);
-            return;
+        /*
+         * One pass in practice (gost89_avx2_init() chooses this kernel for
+         * up to 16 blocks); the loop bounds the copies by the pass size
+         */
+        for (; blocks > 0; blocks -= n) {
+            n = blocks < GOST89_AVX2_K128_BLOCKS ? blocks
+                : GOST89_AVX2_K128_BLOCKS;
+            if (n == GOST89_AVX2_K128_BLOCKS) {
+                gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule,
+                                         magma, in, out);
+            } else {
+                memset(buf, 0, GOST89_AVX2_K128_BLOCKS * 8);
+                memcpy(buf, in, n * 8);
+                gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule,
+                                         magma, buf, buf);
+                memcpy(out, buf, n * 8);
+                gost89_avx2_wipe(buf, GOST89_AVX2_K128_BLOCKS * 8);
+            }
+            in += n * 8;
+            out += n * 8;
         }
-        memset(buf, 0, GOST89_AVX2_K128_BLOCKS * 8);
-        memcpy(buf, in, blocks * 8);
-        gost89_avx2_k128_crypt16(&st->tbl128, st->rk128, schedule, magma,
-                                 buf, buf);
-        memcpy(out, buf, blocks * 8);
-        gost89_avx2_wipe(buf, GOST89_AVX2_K128_BLOCKS * 8);
         return;
     }
     for (; blocks > 0; blocks -= n) {
