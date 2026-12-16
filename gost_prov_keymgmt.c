@@ -61,9 +61,14 @@ static const char *keymgmt_gost2012_512_operation_name(int operation_id)
 
 static const char *keymgmt_gost2001_operation_name(int operation_id)
 {
-    if (operation_id == OSSL_OP_SIGNATURE)
+    switch (operation_id) {
+    case OSSL_OP_SIGNATURE:
         return SN_id_GostR3410_2001;
-    return NULL;
+    case OSSL_OP_KEYEXCH:
+        return "ECDHE";
+    default:
+        return NULL;
+    }
 }
 
 static void *keymgmt_new(void *vprovctx, int type)

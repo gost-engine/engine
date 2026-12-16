@@ -330,11 +330,13 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
 '8e5b7bd8b3680d3dc33627c5bed85fdeb4e1ba67307714eb260412ddbb4bb87e',
 '3fbc1dc5b1922f17864871d57bdabd58e342b3e1bfcb39b9cff7b63b680bfcf0']
 );
-    plan(94);
-    my $pkeyopt = $target eq 'engine' ? "-pkeyopt ukmhex:0100000000000000" : "";
+    # The provider has ECDHE as well; there are no values of it for GOST2001
+    plan($target eq 'engine' ? 94 : 134);
+    my $vko_opt = "-pkeyopt " . ($target eq 'engine' ? 'ukmhex' : 'hexkdf-ukm') . ":0100000000000000";
     while(my($id, $v) = each %derives) {
         my ($alice,$alicehash,$bob,$bobhash,$secrethashvko,$secrethashecdhe,$malice) = @$v;
-        my $expected_secret_hash = $target eq 'engine' ? $secrethashvko : $secrethashecdhe;
+        my @modes = ( [ 'VKO', $vko_opt, $secrethashvko ] );
+        push @modes, [ 'ECDHE', '', $secrethashecdhe ] if $target eq 'provider' && $id !~ m/^id-GostR3410-2001-/;
         # Alice: keygen
         open $F,">",'alice.prv';
         print $F $alice;
@@ -347,15 +349,14 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
         close $F;
         system("$openssl_bin pkey -in bob.prv -out bob.pub.der -pubout -outform DER");
         like(`$openssl_bin dgst -sha256 -r bob.pub.der`, qr/^$bobhash/, "Compute public key:$id:Bob");
-        SKIP: {
-            skip "Provider doesn't support derive for GOST2001 paramsets", 4
-                if $target eq 'provider' && $id =~ m/^id-GostR3410-2001-/;
+        foreach my $mode (@modes) {
+            my ($name, $pkeyopt, $expected_secret_hash) = @$mode;
             # Alice: derive
-            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey bob.pub.der -peerform DER $pkeyopt -out secret_a.bin") == 0,"Derive succeeded for Alice");
-            like(`$openssl_bin dgst -sha256 -r secret_a.bin`,qr/^\Q$expected_secret_hash\E/,"Compute shared key:$id:Alice:Bob");
+            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey bob.pub.der -peerform DER $pkeyopt -out secret_a.bin") == 0,"$name: derive succeeded for Alice");
+            like(`$openssl_bin dgst -sha256 -r secret_a.bin`,qr/^\Q$expected_secret_hash\E/,"$name: compute shared key:$id:Alice:Bob");
             # Bob: derive
-            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey alice.pub.der -peerform DER $pkeyopt -out secret_b.bin") == 0,"Derive succeeded for Bob");
-            like(`$openssl_bin dgst -sha256 -r secret_b.bin`,qr/^\Q$expected_secret_hash\E/,"Compute shared key:$id:Bob:Alice");
+            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey alice.pub.der -peerform DER $pkeyopt -out secret_b.bin") == 0,"$name: derive succeeded for Bob");
+            like(`$openssl_bin dgst -sha256 -r secret_b.bin`,qr/^\Q$expected_secret_hash\E/,"$name: compute shared key:$id:Bob:Alice");
         }
         if (defined $malice && $malice ne "") {
             # Malice: negative test -- this PEM is in the small subgroup
@@ -363,8 +364,11 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
             print $F $malice;
             close $F;
             # NB system should return true on failure, so this is a negative test
-            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "Compute shared key:$id:Alice:Malice");
-            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "Compute shared key:$id:Bob:Malice");
+            foreach my $mode (@modes) {
+                my ($name, $pkeyopt) = @$mode;
+                ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "$name: compute shared key:$id:Alice:Malice");
+                ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "$name: compute shared key:$id:Bob:Malice");
+            }
         }
     }
     unlink "alice.prv";
@@ -384,7 +388,7 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
 # 12. Key transport: wrap and unwrap a session key
 subtest 'key transport' => sub {
     my @cases = ( ['gost2012_256', 'A'], ['gost2012_512', 'A'], ['gost2001', 'A'] );
-    # 4 checks per GKT case + 7 KEG checks (skipped on engine) + 1 negative
+    # 4 checks per GKT case + 7 KEG checks + 1 negative
     plan(4 * scalar(@cases) + 7 + 1);
 
     # Exactly 32 bytes: GOST session key size
@@ -406,19 +410,16 @@ subtest 'key transport' => sub {
         like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "GKT roundtrip:$alg");
     }
 
-    SKIP: {
-        skip "Engine has no cipher string control for KEG", 7 if $target eq 'engine';
-        ok(system("$openssl_bin genpkey -algorithm gost2012_256 -pkeyopt paramset:A -out keg.prv.pem") == 0, "KEG keygen:gost2012_256");
-        # KEG/KExp15 transport roundtrip
-        ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG encrypt:kuznyechik-ctr");
-        ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG decrypt:kuznyechik-ctr");
-        like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:kuznyechik-ctr");
+    ok(system("$openssl_bin genpkey -algorithm gost2012_256 -pkeyopt paramset:A -out keg.prv.pem") == 0, "KEG keygen:gost2012_256");
+    # KEG/KExp15 transport roundtrip
+    ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG encrypt:kuznyechik-ctr");
+    ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG decrypt:kuznyechik-ctr");
+    like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:kuznyechik-ctr");
 
-        ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG encrypt:magma-ctr");
-        ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG decrypt:magma-ctr");
-        like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:magma-ctr");
-        unlink "keg.prv.pem";
-    }
+    ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG encrypt:magma-ctr");
+    ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG decrypt:magma-ctr");
+    like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:magma-ctr");
+    unlink "keg.prv.pem";
 
     # KEG is impossible with GOST R 34.10-2001 keys
     ok(system("$openssl_bin pkeyutl -encrypt -inkey recip.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:kuznyechik-ctr") != 0, "KEG rejected for GOST2001");

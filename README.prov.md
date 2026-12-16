@@ -16,6 +16,7 @@ Symmetric ciphers:
 -   kuznyechik-cfb
 -   kuznyechik-ofb
 -   kuznyechik-ctr
+-   magma-ecb
 -   magma-cbc
 -   magma-ctr
 -   magma-ctr-acpkm
@@ -68,7 +69,14 @@ Signature:
 - gost2012_256, "id-tc26-signwithdigest-gost3410-2012-512", "GOST R 34.10-2012 with GOST R 34.11-2012 (512 bit)", "1.2.643.7.1.1.3.3"
 
 Keyexchange:
-- ECDHE
+- ECDHE, the default: the shared secret of TLS 1.3
+- VKO R 34.10-2001/2012, with the parameter `kdf-ukm` of 8 bytes, or of 1 to 32
+  bytes with the integer parameter `vko`, the length of the hash: 256 or 512
+- KEG, with the parameter `kdf-ukm` of 32 bytes and without `vko`
+
+With the `openssl` command:
+
+    openssl pkeyutl -derive -inkey my.pem -peerkey peer.pem -pkeyopt hexkdf-ukm:1d80603c8544c727 -pkeyopt vko:256
 
 TLS1.3:
 - OpenSSL patch has been implemented that allows to connect TLS1.3 using a provider.

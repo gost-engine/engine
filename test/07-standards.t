@@ -75,6 +75,13 @@ sub like_output {
     }
 }
 
+# The pkeyutl option for the UKM: a string control of the engine, a
+# parameter of the provider
+sub ukm_opt {
+    my ($ukm) = @_;
+    return "-pkeyopt " . ($target eq 'engine' ? 'ukmhex' : 'hexkdf-ukm') . ":$ukm";
+}
+
 # The commands below read $tmp.dat
 sub enc_cmd {
     my ($alg, $key, $iv) = @_;
@@ -119,13 +126,10 @@ subtest 'block ciphers' => sub {
 
     foreach my $test (@tests) {
         my ($name, $alg, $key, $iv, $plain, $cipher) = @$test;
-        SKIP: {
-            skip "Provider has no $alg", 2 if $target eq 'provider' && $alg eq 'magma-ecb';
-            write_file("$tmp.dat", pack("H*", $plain));
-            is_output(enc_cmd($alg, $key, $iv), $cipher, "$name: $alg encrypt");
-            write_file("$tmp.dat", pack("H*", $cipher));
-            is_output(enc_cmd($alg, $key, $iv) =~ s/ -e / -d /r, $plain, "$name: $alg decrypt");
-        }
+        write_file("$tmp.dat", pack("H*", $plain));
+        is_output(enc_cmd($alg, $key, $iv), $cipher, "$name: $alg encrypt");
+        write_file("$tmp.dat", pack("H*", $cipher));
+        is_output(enc_cmd($alg, $key, $iv) =~ s/ -e / -d /r, $plain, "$name: $alg decrypt");
     }
 };
 
@@ -322,24 +326,21 @@ rXFkaqDJUv30ESBlSIE+ufdUoQ==
         my $pub = `$openssl_bin pkey -in $tmp-$who.prv -noout -text_pub`;
         is($pub, `$openssl_bin pkey -pubin -in $tmp-$who.pub -noout -text_pub`, "RFC 7836 B.7: public key of $who");
     }
-    SKIP: {
-        skip "Provider derives with ECDHE only", 6 if $target eq 'provider';
-        foreach my $test (@vko) {
-            my ($no, $bits, $kek) = @$test;
-            foreach my $pair ([ 'A', 'B' ], [ 'B', 'A' ]) {
-                my ($me, $peer) = @$pair;
-                is_output("$openssl_bin pkeyutl -derive -inkey $tmp-$me.prv -peerkey $tmp-$peer.pub -pkeyopt ukmhex:1d80603c8544c727 -pkeyopt vko:$bits",
-                    $kek, "RFC 7836 B.$no: VKO_GOSTR3410_2012_$bits, $me");
-            }
+    foreach my $test (@vko) {
+        my ($no, $bits, $kek) = @$test;
+        foreach my $pair ([ 'A', 'B' ], [ 'B', 'A' ]) {
+            my ($me, $peer) = @$pair;
+            is_output("$openssl_bin pkeyutl -derive -inkey $tmp-$me.prv -peerkey $tmp-$peer.pub " . ukm_opt('1d80603c8544c727') . " -pkeyopt vko:$bits",
+                $kek, "RFC 7836 B.$no: VKO_GOSTR3410_2012_$bits, $me");
         }
-        # A 32-byte UKM selects KEG
-        foreach my $cipher (sort keys %keg) {
-            my ($no, $pub, $keys) = @{$keg{$cipher}};
-            write_file("$tmp.prv", $server_key{$cipher});
-            write_file("$tmp.pub", $pub);
-            is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub -pkeyopt ukmhex:$keg_ukm",
-                $keys, "RFC 9189 $no: KEG, export keys for $cipher");
-        }
+    }
+    # A 32-byte UKM selects KEG
+    foreach my $cipher (sort keys %keg) {
+        my ($no, $pub, $keys) = @{$keg{$cipher}};
+        write_file("$tmp.prv", $server_key{$cipher});
+        write_file("$tmp.pub", $pub);
+        is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub " . ukm_opt($keg_ukm),
+            $keys, "RFC 9189 $no: KEG, export keys for $cipher");
     }
 };
 
@@ -347,16 +348,14 @@ rXFkaqDJUv30ESBlSIE+ufdUoQ==
 subtest 'key transport' => sub {
     plan(3);
     my $pms = 'a5576ce7924a24f58113808dbd9ef856f5bdc3b183ce5dadca36a53aa077651d';
-    SKIP: {
-        skip "Engine has no cipher string control for KEG", 2 if $target eq 'engine';
-        # [ section, cipher, GostKeyTransport ]
-        foreach my $test ([ 'A.1.3.1', 'magma',
+    # [ section, cipher, GostKeyTransport ]
+    foreach my $test ([ 'A.1.3.1', 'magma',
         '3081920428d7f0f0422367867b25fa4233a954f58bde92e9c9bbfb8816c99f15' .
         'e6398722a0b2b7bfe8493e9a5c3066301f06082a85030701010101301306072a' .
         '85030202230106082a8503070101020203430004409307e098c17188f1f1477f' .
         'efb87faef1bbcd95673b1b8f9703a262d2636df3a887f8141feac25a17ccb596' .
         '0461ed16b0f8b1be93594395a10e6485446b5dca34' ],
-                          [ 'A.1.3.2', 'kuznyechik',
+                      [ 'A.1.3.2', 'kuznyechik',
         '3081df0430250d1b67a270ab04d3f65418e1d380b4cb945f0a3dca51500cf3a1' .
         'bef37f76c07341a9839ccf6cba7189da61eb67176c3081aa302106082a850307' .
         '01010102301506092a850307010201020306082a850307010102030381840004' .
@@ -365,12 +364,11 @@ subtest 'key transport' => sub {
         '41c9be9a7e2afc246276fe4e2356845293b03178e2ec003ca8a814324f16350b' .
         'c0ab534187de86c76be29a940a8db2ad71646aa0c952fdf411206548813eb9f7' .
         '54a1' ]) {
-            my ($no, $cipher, $body) = @$test;
-            write_file("$tmp.dat", pack("H*", $body));
-            write_file("$tmp.prv", $server_key{$cipher});
-            is_output("$openssl_bin pkeyutl -decrypt -inkey $tmp.prv -in $tmp.dat -pkeyopt cipher:$cipher-ctr -pkeyopt hexkdf-ukm:$keg_ukm",
-                $pms, "RFC 9189 $no: premaster secret, $cipher");
-        }
+        my ($no, $cipher, $body) = @$test;
+        write_file("$tmp.dat", pack("H*", $body));
+        write_file("$tmp.prv", $server_key{$cipher});
+        is_output("$openssl_bin pkeyutl -decrypt -inkey $tmp.prv -in $tmp.dat -pkeyopt cipher:$cipher-ctr " . ukm_opt($keg_ukm),
+            $pms, "RFC 9189 $no: premaster secret, $cipher");
     }
     # The contents of TLSGostKeyTransportBlob
     write_file("$tmp.dat", pack("H*",

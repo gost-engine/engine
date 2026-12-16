@@ -221,7 +221,6 @@ static struct testcase {
     const unsigned char *iv;
     size_t iv_size;
     int acpkm;
-    int engine_only; /* Not implemented by the provider. */
 } testcases[] = {
     {
 	.algname = SN_grasshopper_ecb,
@@ -335,7 +334,6 @@ static struct testcase {
 	.key = Km,
 	.expected = Em_block,
 	.size = sizeof(Pm_block),
-	.engine_only = 1,
     },
     {
 	.algname = SN_magma_ecb,
@@ -344,7 +342,6 @@ static struct testcase {
 	.key = Km,
 	.expected = Em_ecb,
 	.size = sizeof(Pm),
-	.engine_only = 1,
     },
     {
 	.algname = SN_magma_ctr_acpkm,
@@ -626,7 +623,8 @@ static unsigned int expected_mode_for_cipher(const char *name)
         || strcmp(name, SN_gost89_cnt_12) == 0
         || strcmp(name, SN_grasshopper_ofb) == 0)
         return EVP_CIPH_OFB_MODE;
-    if (strcmp(name, SN_grasshopper_ecb) == 0)
+    if (strcmp(name, SN_grasshopper_ecb) == 0
+        || strcmp(name, SN_magma_ecb) == 0)
         return EVP_CIPH_ECB_MODE;
     if (strcmp(name, SN_gost89_cbc) == 0
         || strcmp(name, SN_grasshopper_cbc) == 0
@@ -1123,15 +1121,9 @@ int main(int argc, char **argv)
 	EVP_CIPHER *ciph;
 
 	ERR_set_mark();
-	(void)((ciph = (EVP_CIPHER *)EVP_get_cipherbyname(t->algname))
-	       || (ciph = EVP_CIPHER_fetch(NULL, t->algname, NULL)));
+	T((ciph = (EVP_CIPHER *)EVP_get_cipherbyname(t->algname))
+	  || (ciph = EVP_CIPHER_fetch(NULL, t->algname, NULL)));
 	ERR_pop_to_mark();
-	if (ciph == NULL && t->engine_only
-	    && OSSL_PROVIDER_available(NULL, "gostprov")) {
-	    printf(cBLUE "# Skip %s: not in the provider" cNORM "\n", t->algname);
-	    continue;
-	}
-	T(ciph);
 
 	printf(cBLUE "# Tests for %s [%s]" cNORM "\n", t->algname, standard);
 	for (inplace = 0; inplace <= 1; inplace++)
