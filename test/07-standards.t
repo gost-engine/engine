@@ -22,6 +22,13 @@ my $provider=$ENV{'PROVIDER_NAME'}||"gostprov";
 # Names of the temporary files: other tests run in the same directory
 my $tmp = "standards-$target";
 
+# OpenSSL 4.0 looks for the digest of a certificate, a request or a CRL
+# signature in its own tables only and so cannot verify them with a provider:
+# "unknown message digest algorithm". Fixed in 4.1 by
+# https://github.com/openssl/openssl/pull/30206
+# TODO: remove it together with the support of 4.0
+my $no_x509_verify = $target eq 'provider' && `$openssl_bin version` =~ /^OpenSSL 4\.0\./;
+
 my $F;
 
 open $F,">","$tmp.cnf";
@@ -473,17 +480,21 @@ l8kGmYUCYMk7y82cXDMX4ZNE4XOuNg==
     );
     plan(3 * scalar(@x509) + 3);
 
-    foreach my $test (@x509) {
-        my ($no, $req, $cert, $crl) = @$test;
-        write_file("$tmp.req", $req);
-        write_file("$tmp.crt", $cert);
-        write_file("$tmp.crl", $crl);
-        like_output("$openssl_bin req -noout -verify -in $tmp.req", qr/verify OK/, "RFC 9215 $no: certificate request");
-        like_output("$openssl_bin verify -check_ss_sig -CAfile $tmp.crt $tmp.crt", qr/: OK$/m, "RFC 9215 $no: certificate");
-        like_output("$openssl_bin crl -noout -CAfile $tmp.crt -in $tmp.crl", qr/verify OK/, "RFC 9215 $no: CRL");
-    }
+    SKIP: {
+        skip "OpenSSL 4.0 does not verify X.509 signatures with provider digests", 3 * scalar(@x509) + 1
+            if $no_x509_verify;
 
-    write_file("$tmp.crt", '-----BEGIN CERTIFICATE-----
+        foreach my $test (@x509) {
+            my ($no, $req, $cert, $crl) = @$test;
+            write_file("$tmp.req", $req);
+            write_file("$tmp.crt", $cert);
+            write_file("$tmp.crl", $crl);
+            like_output("$openssl_bin req -noout -verify -in $tmp.req", qr/verify OK/, "RFC 9215 $no: certificate request");
+            like_output("$openssl_bin verify -check_ss_sig -CAfile $tmp.crt $tmp.crt", qr/: OK$/m, "RFC 9215 $no: certificate");
+            like_output("$openssl_bin crl -noout -CAfile $tmp.crt -in $tmp.crl", qr/verify OK/, "RFC 9215 $no: CRL");
+        }
+
+        write_file("$tmp.crt", '-----BEGIN CERTIFICATE-----
 MIIB0DCCAX8CECv1xh7CEb0Xx9zUYma0LiEwCAYGKoUDAgIDMG0xHzAdBgNVBAMM
 Fkdvc3RSMzQxMC0yMDAxIGV4YW1wbGUxEjAQBgNVBAoMCUNyeXB0b1BybzELMAkG
 A1UEBhMCUlUxKTAnBgkqhkiG9w0BCQEWGkdvc3RSMzQxMC0yMDAxQGV4YW1wbGUu
@@ -496,8 +507,9 @@ D2a8yuoaYDAIBgYqhQMCAgMDQQA8L8kJRLcnqeyn1en7U23Sw6pkfEQu3u0xFkVP
 vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
 -----END CERTIFICATE-----
 ');
-    like_output("$openssl_bin verify -no_check_time -check_ss_sig -CAfile $tmp.crt $tmp.crt", qr/: OK$/m,
-        "RFC 4491 4.2: GOST R 34.10-2001 certificate");
+        like_output("$openssl_bin verify -no_check_time -check_ss_sig -CAfile $tmp.crt $tmp.crt", qr/: OK$/m,
+            "RFC 4491 4.2: GOST R 34.10-2001 certificate");
+    }
 
     # The key of RFC 9215 D.1 is the key of the example in RFC 7091 (and
     # RFC 5832). e is a number there: its bytes go in the reverse order.
