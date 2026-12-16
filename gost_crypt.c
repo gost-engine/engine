@@ -538,8 +538,11 @@ static int magma_cipher_init_ctr_acpkm_omac(GOST_cipher_ctx *ctx, const unsigned
     return ret;
 }
 
-void gost_magma_encrypt_wrap(unsigned char *in, unsigned char *out,
-                   struct ossl_gost_cipher_ctx *c) {
+/* block128_f for MGM */
+static void gost_magma_encrypt_wrap(const unsigned char *in,
+                                    unsigned char *out, const void *key)
+{
+    struct ossl_gost_cipher_ctx *c = (struct ossl_gost_cipher_ctx *)key;
     int i;
     unsigned char b[8];
     unsigned char d[8];
@@ -585,7 +588,7 @@ static int gost_magma_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char 
         magma_master_key(&(mctx->ks.g_ks.cctx), key);
         gost_tlstree_cache_clear(&mctx->tlstree);
         gost_mgm128_init(&mctx->mgm, &mctx->ks,
-                         (block128_f) gost_magma_encrypt_wrap,
+                         gost_magma_encrypt_wrap,
                          gost_magma_encrypt_blocks_wrap, gost_mgm_gf64_mul, bl);
 
         /*
