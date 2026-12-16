@@ -104,7 +104,8 @@ add_integration_test(NAME test_derive ${WITH_ENGINE})
 add_integration_test(NAME test_sign ${WITH_ENGINE})
 add_integration_test(NAME test_tls ${WITH_ENGINE} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
 add_integration_test(NAME test_context ${WITH_ENGINE} ${WITH_PROVIDER})
-# add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER}) # TODO: https://github.com/gost-engine/engine/issues/524
+# TODO: with the provider too, https://github.com/gost-engine/engine/issues/524
+add_integration_test(NAME test_tlstree ${WITH_ENGINE})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_ecdhe ${WITH_ENGINE}
@@ -169,8 +170,16 @@ if (NOT MSVC)
     endif()
 endif()
 
+# MGM in the engine does not depend on the patches of OpenSSL
 if(TLS13_PATCHED_OPENSSL)
   add_integration_test(NAME test_mgm ${WITH_ENGINE} ${WITH_PROVIDER})
+  add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
+else()
+  add_integration_test(NAME test_mgm ${WITH_ENGINE})
+  add_integration_test(NAME test_tls13_records ${WITH_ENGINE})
+endif()
+
+if(TLS13_PATCHED_OPENSSL)
   add_integration_test(NAME test_tls13handshake ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
 endif()
 
@@ -183,6 +192,7 @@ add_unit_test(NAME test_subgroup
 # with the cache lock freed under its users it hangs: fail instead of waiting
 set_tests_properties(test_subgroup PROPERTIES TIMEOUT 300)
 add_unit_test(NAME test_gost89)
+add_unit_test(NAME test_keywrap)
 add_unit_test(NAME test_gosthash)
 add_unit_test(NAME test_gosthash2012)
 # the architecture-specific code selected (GOST_TEST_HW_EXPECT, see test_hw.c)
