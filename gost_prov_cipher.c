@@ -593,6 +593,7 @@ MAKE_FUNCTIONS(grasshopper_cbc_cipher);
 MAKE_FUNCTIONS(grasshopper_cfb_cipher);
 MAKE_FUNCTIONS(grasshopper_ofb_cipher);
 MAKE_FUNCTIONS(grasshopper_ctr_cipher);
+MAKE_FUNCTIONS(magma_ecb_cipher);
 MAKE_FUNCTIONS(magma_cbc_cipher);
 MAKE_FUNCTIONS(magma_ctr_cipher);
 MAKE_FUNCTIONS(magma_ctr_acpkm_cipher);
@@ -614,6 +615,7 @@ const OSSL_ALGORITHM GOST_prov_ciphers[] = {
     { SN_grasshopper_cfb, NULL, grasshopper_cfb_cipher_functions },
     { SN_grasshopper_ofb, NULL, grasshopper_ofb_cipher_functions },
     { SN_grasshopper_ctr, NULL, grasshopper_ctr_cipher_functions },
+    { SN_magma_ecb, NULL, magma_ecb_cipher_functions },
     { SN_magma_cbc, NULL, magma_cbc_cipher_functions },
     { SN_magma_ctr, NULL, magma_ctr_cipher_functions },
     { SN_magma_ctr_acpkm ":1.2.643.7.1.1.5.1.1", NULL,

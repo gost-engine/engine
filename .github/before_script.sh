@@ -33,6 +33,8 @@ case "$OPENSSL_BRANCH" in
         ;;
     openssl-4.0.0)
         git apply patches/pkcs12/openssl-pkcs12-provider-pbe-4.0.patch
+        # Verification of X.509 signatures with provider digests, fixed in 4.1
+        git apply patches/openssl-asn1_item_verify-4.0.patch
         ;;
 esac
 cd openssl

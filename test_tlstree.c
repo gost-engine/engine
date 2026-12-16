@@ -136,12 +136,16 @@ int main(void)
 		exit(1);
 	}
 
+	/*
+	 * As libssl does: the sequence number is already incremented after the
+	 * MAC, the argument 1 tells the cipher to use the previous value.
+	 */
 	for (i = 7; i >= 0; i--) {
 		++seq0[i];
 		if (seq0[i] != 0)
 			break;
 	}
-	EVP_CIPHER_CTX_ctrl(enc, EVP_CTRL_TLSTREE, 0, seq0);
+	EVP_CIPHER_CTX_ctrl(enc, EVP_CTRL_TLSTREE, 1, seq0);
 	EVP_Cipher(enc, data0_processed, data0, sizeof(data0));
 	EVP_Cipher(enc, data0_processed+sizeof(data0), mac0, 16);
 
@@ -175,7 +179,7 @@ int main(void)
 		if (seq63[i] != 0)
 			break;
 	}
-	EVP_CIPHER_CTX_ctrl(enc, EVP_CTRL_TLSTREE, 0, seq63);
+	EVP_CIPHER_CTX_ctrl(enc, EVP_CTRL_TLSTREE, 1, seq63);
 	EVP_Cipher(enc, data63_processed, data63, sizeof(data63));
 	EVP_Cipher(enc, data63_processed+sizeof(data63), mac63, 16);
 
@@ -190,6 +194,7 @@ int main(void)
 		exit(1);
 	}
 
+	EVP_CIPHER_CTX_free(enc);
 #endif
 	return 0;
 }

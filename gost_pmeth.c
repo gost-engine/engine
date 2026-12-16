@@ -218,6 +218,14 @@ int internal_ec_ctrl_str_common(struct gost_pmeth_data *ctx, int key_type,
             return 0;
         }
         return internal_ec_ctrl(ctx, key_type, EVP_PKEY_CTRL_SET_VKO, vko_dgst_nid, NULL);
+    } else if (strcmp(type, cipher_ctrl_string) == 0) {
+        int cipher_nid = OBJ_txt2nid(value);
+
+        if (cipher_nid == NID_undef) {
+            GOSTerr(GOST_F_PKEY_GOST_EC_CTRL_STR_COMMON, GOST_R_INVALID_CIPHER);
+            return 0;
+        }
+        return internal_ec_ctrl(ctx, key_type, EVP_PKEY_CTRL_CIPHER, cipher_nid, NULL);
     }
     return -2;
 }

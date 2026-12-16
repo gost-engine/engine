@@ -139,6 +139,40 @@ const unsigned char mg_tlstree_e_tag[8] = {
     0xAD, 0x39, 0x1D, 0x97, 0x98, 0x71, 0x69, 0xF3
 };
 
+/* RFC 9058 A.1.2 (additional data only) and A.2.2 (plaintext only) */
+const unsigned char ex2_key[32] = {
+    0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0xfe,
+    0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x88
+};
+
+const unsigned char gh_ex2_nonce[16] = {
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x00, 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88
+};
+
+const unsigned char gh_ex2_adata[16] = {
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
+};
+
+const unsigned char gh_ex2_e_tag[16] = {
+    0x79, 0x01, 0xe9, 0xea, 0x20, 0x85, 0xcd, 0x24, 0x7e, 0xd2, 0x49, 0x69, 0x5f, 0x9f, 0x8a, 0x85
+};
+
+const unsigned char mg_ex2_nonce[8] = {
+    0x00, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11
+};
+
+const unsigned char mg_ex2_pdata[8] = {
+    0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x00, 0xff
+};
+
+const unsigned char mg_ex2_e_cdata[8] = {
+    0x6a, 0x95, 0xe1, 0x42, 0x6b, 0x25, 0x9d, 0x4e
+};
+
+const unsigned char mg_ex2_e_tag[8] = {
+    0x33, 0x4e, 0xe2, 0x70, 0x45, 0x0b, 0xec, 0x9e
+};
+
 static struct testcase {
     const char *sn;
     const unsigned char *key;
@@ -195,6 +229,34 @@ static struct testcase {
         .tlstree_mode = "light",
         .seqnum = mg_tlstree_seqnum
     },
+    {
+        .sn = SN_kuznyechik_mgm,
+        .key = ex2_key,
+        .nonce = gh_ex2_nonce,
+        .nonce_len = sizeof(gh_ex2_nonce),
+        .aad = gh_ex2_adata,
+        .aad_len = sizeof(gh_ex2_adata),
+        .plaintext = NULL,
+        .ptext_len = 0,
+        .expected = NULL,
+        .expected_tag = gh_ex2_e_tag,
+        .tlstree_mode = NULL,
+        .seqnum = NULL
+    },
+    {
+        .sn = SN_magma_mgm,
+        .key = ex2_key,
+        .nonce = mg_ex2_nonce,
+        .nonce_len = sizeof(mg_ex2_nonce),
+        .aad = NULL,
+        .aad_len = 0,
+        .plaintext = mg_ex2_pdata,
+        .ptext_len = sizeof(mg_ex2_pdata),
+        .expected = mg_ex2_e_cdata,
+        .expected_tag = mg_ex2_e_tag,
+        .tlstree_mode = NULL,
+        .seqnum = NULL
+    },
     { 0 }
 };
 
@@ -208,7 +270,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     unsigned char *c = alloca(plen);
     int tag_len = nlen;
     unsigned char *t = alloca(tag_len);
-    int outlen1, outlen2, tmplen;
+    int outlen1 = 0, outlen2 = 0, tmplen;
     int ret = 0, rv, test, i;
 
     OPENSSL_assert(ctx);
@@ -228,8 +290,10 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     memset(c, 0, plen);
     if (!small) {
         // test big chunks
-        EVP_EncryptUpdate(ctx, NULL, &outlen1, aad, alen);              // Zero or more calls to specify any AAD
-        EVP_EncryptUpdate(ctx, c, &outlen2, ptext, plen);               // Encrypt plaintext
+        if (alen > 0)
+            EVP_EncryptUpdate(ctx, NULL, &outlen1, aad, alen);          // Zero or more calls to specify any AAD
+        if (plen > 0)
+            EVP_EncryptUpdate(ctx, c, &outlen2, ptext, plen);           // Encrypt plaintext
     } else {
         // test small chunks
         outlen1 = outlen2 = 0;
@@ -249,7 +313,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_CIPHER_CTX_cleanup(ctx);
 
     TEST_ASSERT(outlen1 != alen || outlen2 != plen ||
-                memcmp(c, exp_ctext, plen) ||
+                (plen > 0 && memcmp(c, exp_ctext, plen)) ||
                 memcmp(t, exp_tag, tag_len));
     ret |= test;
 
@@ -267,10 +331,13 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     }
 
     memset(c, 0, plen);
+    outlen1 = outlen2 = 0;
     if (!small) {
         // test big chunks
-        EVP_DecryptUpdate(ctx, NULL, &outlen1, aad, alen);
-        EVP_DecryptUpdate(ctx, c, &outlen2, exp_ctext, plen);
+        if (alen > 0)
+            EVP_DecryptUpdate(ctx, NULL, &outlen1, aad, alen);
+        if (plen > 0)
+            EVP_DecryptUpdate(ctx, c, &outlen2, exp_ctext, plen);
     } else {
         // test small chunks
         outlen1 = outlen2 = 0;
@@ -291,7 +358,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_CIPHER_CTX_free(ctx);
 
     TEST_ASSERT(outlen1 != alen || outlen2 != plen ||
-                memcmp(c, ptext, plen) || rv != 1);
+                (plen > 0 && memcmp(c, ptext, plen)) || rv != 1);
     ret |= test;
 
     return ret;
