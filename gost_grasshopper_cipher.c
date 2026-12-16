@@ -639,23 +639,20 @@ static int gost_grasshopper_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *o
                                   &c->partial_buffer, &c->c.buffer);
         grasshopper_plus128(&tmp, &c->partial_buffer, currentInputBlock);
         grasshopper_copy128(currentOutputBlock, &tmp);
-        ctr128_inc(iv_buffer->b);
+        ctr128_inc(iv);
         current_in += GRASSHOPPER_BLOCK_SIZE;
         current_out += GRASSHOPPER_BLOCK_SIZE;
         lasted -= GRASSHOPPER_BLOCK_SIZE;
     }
 
     if (lasted > 0) {
-        currentInputBlock = (grasshopper_w128_t *) current_in;
-        currentOutputBlock = (grasshopper_w128_t *) current_out;
         grasshopper_encrypt_block(&c->c.encrypt_round_keys, iv_buffer,
                                   &c->partial_buffer, &c->c.buffer);
         for (i = 0; i < lasted; i++) {
-            currentOutputBlock->b[i] =
-                c->partial_buffer.b[i] ^ currentInputBlock->b[i];
+            current_out[i] = c->partial_buffer.b[i] ^ current_in[i];
         }
         GOST_cipher_ctx_set_num(ctx, i);
-        ctr128_inc(iv_buffer->b);
+        ctr128_inc(iv);
     }
 
     return inl;

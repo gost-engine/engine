@@ -144,7 +144,7 @@ void grasshopper_encrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w1
 
     // constant time, and faster than the tables
     if (hw != NULL && hw->encrypt_block != NULL) {
-        hw->encrypt_block(subkeys, source->b, target->b);
+        hw->encrypt_block(subkeys, (const uint8_t*)source, (uint8_t*)target);
         return;
     }
 
@@ -165,7 +165,7 @@ void grasshopper_decrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w1
 
     // constant time, and faster than the tables
     if (hw != NULL && hw->decrypt_block != NULL) {
-        hw->decrypt_block(subkeys, source->b, target->b);
+        hw->decrypt_block(subkeys, (const uint8_t*)source, (uint8_t*)target);
         return;
     }
 
