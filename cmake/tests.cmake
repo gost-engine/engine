@@ -104,7 +104,12 @@ add_integration_test(NAME test_derive ${WITH_ENGINE})
 add_integration_test(NAME test_prov_rand ${WITH_PROVIDER})
 add_integration_test(NAME test_rand_failure ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_sign ${WITH_ENGINE})
-add_integration_test(NAME test_tls ${WITH_ENGINE} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+# libssl finds the GOST cipher suites of a provider only with the patch
+if(TLS12_PATCHED_OPENSSL)
+  add_integration_test(NAME test_tls ${WITH_ENGINE} ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+else()
+  add_integration_test(NAME test_tls ${WITH_ENGINE} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+endif()
 add_integration_test(NAME test_context ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
