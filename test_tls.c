@@ -16,6 +16,7 @@
 #include "e_gost_err.h"
 #include "gost_lcl.h"
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <openssl/ssl.h>
 #include <openssl/bio.h>
 #include <openssl/rand.h>
@@ -63,8 +64,29 @@ struct certkey {
     X509 *cert;
 };
 
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/* Generate a key, the providers do not know the NIDs of the algorithms */
+static EVP_PKEY_CTX *keygen_ctx(const char *algname)
+{
+    EVP_PKEY_CTX *ctx;
+
+    if (provider) {
+	T(ctx = EVP_PKEY_CTX_new_from_name(NULL, algname, NULL));
+    } else {
+	EVP_PKEY *type;
+
+	T(type = EVP_PKEY_new());
+	T(EVP_PKEY_set_type_str(type, algname, strlen(algname)));
+	T(ctx = EVP_PKEY_CTX_new(type, NULL));
+	EVP_PKEY_free(type);
+    }
+    T(EVP_PKEY_keygen_init(ctx) > 0);
+    return ctx;
+}
+
 static int verbose;
-static const char *cipher_list;
 
 static void err(int eval, const char *fmt, ...)
 {
@@ -77,22 +99,19 @@ static void err(int eval, const char *fmt, ...)
     exit(eval);
 }
 
-/* Generate simple cert+key pair. Based on req.c */
-static void certgen(const char *algname, const char *paramset, struct certkey *ck)
+/*
+ * Generate simple cert+key pair, self-signed if there is no ca. Based on req.c
+ */
+static void certgen(const char *algname, const char *paramset,
+                    struct certkey *ca, struct certkey *ck)
 {
     /* Keygen. */
-    EVP_PKEY *tkey;
-    T(tkey = EVP_PKEY_new());
-    T(EVP_PKEY_set_type_str(tkey, algname, strlen(algname)));
-    EVP_PKEY_CTX *ctx;
-    T(ctx = EVP_PKEY_CTX_new(tkey, NULL));
-    T(EVP_PKEY_keygen_init(ctx));
+    EVP_PKEY_CTX *ctx = keygen_ctx(algname);
     if (paramset)
-	T(EVP_PKEY_CTX_ctrl_str(ctx, "paramset", paramset));
+	T(EVP_PKEY_CTX_ctrl_str(ctx, "paramset", paramset) > 0);
     EVP_PKEY *pkey = NULL;
     T((EVP_PKEY_keygen(ctx, &pkey)) == 1);
     EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(tkey);
 
     /* REQ. */
     X509_REQ *req = NULL;
@@ -100,8 +119,8 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
     T(X509_REQ_set_version(req, 0L));
     X509_NAME *name;
     T(name = X509_NAME_new());
-    T(X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, (unsigned char *)"Test CA", -1, -1, 0));
-    T(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char *)"Test Key", -1, -1, 0));
+    T(X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, (unsigned char *)"Test", -1, -1, 0));
+    T(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char *)(ca ? "Test Key" : "Test CA"), -1, -1, 0));
     T(X509_REQ_set_subject_name(req, name));
     T(X509_REQ_set_pubkey(req, pkey));
     X509_NAME_free(name);
@@ -113,7 +132,8 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
     BIGNUM *brnd = BN_new();
     T(BN_rand(brnd, 20 * 8 - 1, -1, 0));
     T(BN_to_ASN1_INTEGER(brnd, X509_get_serialNumber(x509ss)));
-    T(X509_set_issuer_name(x509ss, X509_REQ_get_subject_name(req)));
+    T(X509_set_issuer_name(x509ss, ca ? X509_get_subject_name(ca->cert)
+					: X509_REQ_get_subject_name(req)));
     T(X509_gmtime_adj(X509_getm_notBefore(x509ss), 0));
     T(X509_time_adj_ex(X509_getm_notAfter(x509ss), 1, 0, NULL));
     T(X509_set_subject_name(x509ss, X509_REQ_get_subject_name(req)));
@@ -123,9 +143,10 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 
     X509V3_CTX v3ctx;
     X509V3_set_ctx_nodb(&v3ctx);
-    X509V3_set_ctx(&v3ctx, x509ss, x509ss, NULL, NULL, 0);
+    X509V3_set_ctx(&v3ctx, ca ? ca->cert : x509ss, x509ss, NULL, NULL, 0);
     X509_EXTENSION *ext;
-    T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints, "critical,CA:TRUE"));
+    T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints,
+				  ca ? "critical,CA:FALSE" : "critical,CA:TRUE"));
     T(X509_add_ext(x509ss, ext, 0));
     X509_EXTENSION_free(ext);
     T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_subject_key_identifier, "hash"));
@@ -137,7 +158,7 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 
     EVP_MD_CTX *mctx;
     T(mctx = EVP_MD_CTX_new());
-    T(EVP_DigestSignInit(mctx, NULL, NULL, NULL, pkey));
+    T(EVP_DigestSignInit(mctx, NULL, NULL, NULL, ca ? ca->pkey : pkey));
     T(X509_sign_ctx(x509ss, mctx));
     EVP_MD_CTX_free(mctx);
 #if 0
@@ -155,7 +176,7 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 }
 
 /* Non-blocking BIO test mechanic is based on sslapitest.c */
-int test(const char *algname, const char *paramset)
+int test(const char *algname, const char *paramset, const char *cipher)
 {
     int ret = 0;
 
@@ -164,8 +185,13 @@ int test(const char *algname, const char *paramset)
 	printf(cBLUE ":%s", paramset);
     printf(cNORM "\n");
 
-    struct certkey ck;
-    certgen(algname, paramset, &ck);
+    /*
+     * libssl checks the digest of the signature of a certificate only if it is
+     * not self-signed, so issue it from a CA.
+     */
+    struct certkey ca, ck;
+    certgen(algname, paramset, NULL, &ca);
+    certgen(algname, paramset, &ca, &ck);
 
     SSL_CTX *cctx, *sctx;
 
@@ -173,10 +199,20 @@ int test(const char *algname, const char *paramset)
     T(SSL_CTX_use_certificate(sctx, ck.cert));
     T(SSL_CTX_use_PrivateKey(sctx, ck.pkey));
     T(SSL_CTX_check_private_key(sctx));
+    T(X509_STORE_add_cert(SSL_CTX_get_cert_store(sctx), ca.cert));
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                       NULL);
     T(SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION));
     T(SSL_CTX_set_max_proto_version(sctx, TLS1_2_VERSION));
 
+    /* The client has a certificate too, both parties verify the other one */
     T(cctx = SSL_CTX_new(TLS_client_method()));
+    T(SSL_CTX_use_certificate(cctx, ck.cert));
+    T(SSL_CTX_use_PrivateKey(cctx, ck.pkey));
+    T(X509_STORE_add_cert(SSL_CTX_get_cert_store(cctx), ca.cert));
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+    if (cipher)
+	T(SSL_CTX_set_cipher_list(cctx, cipher));
 
     /* create_ssl_objects */
     SSL *serverssl, *clientssl;
@@ -236,6 +272,8 @@ int test(const char *algname, const char *paramset)
     T(SSL_do_handshake(clientssl) == 1);
     printf("Protocol: %s\n", SSL_get_version(clientssl));
     printf("Cipher:   %s\n", SSL_get_cipher_name(clientssl));
+    if (cipher)
+	T(strcmp(SSL_get_cipher_name(clientssl), cipher) == 0);
     if (verbose) {
         SSL_SESSION *sess = SSL_get0_session(clientssl);
         SSL_SESSION_print_fp(stdout, sess);
@@ -268,6 +306,8 @@ int test(const char *algname, const char *paramset)
     /* Every responsible process should free this. */
     X509_free(ck.cert);
     EVP_PKEY_free(ck.pkey);
+    X509_free(ca.cert);
+    EVP_PKEY_free(ca.pkey);
     return ret;
 }
 
@@ -276,20 +316,30 @@ int main(int argc, char **argv)
     int ret = 0;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     char *p;
     if ((p = getenv("VERBOSE")))
 	verbose = atoi(p);
 
-    ret |= test("rsa", NULL);
-    cipher_list = "LEGACY-GOST2012-GOST8912-GOST8912";
-    ret |= test("gost2012_256", "A");
-    ret |= test("gost2012_256", "B");
-    ret |= test("gost2012_256", "C");
-    ret |= test("gost2012_256", "TCA");
-    ret |= test("gost2012_512", "A");
-    ret |= test("gost2012_512", "B");
-    ret |= test("gost2012_512", "C");
+    ret |= test("rsa", NULL, NULL);
+
+    static const char *const ciphers[] = {
+	"GOST2012-KUZNYECHIK-KUZNYECHIKOMAC",
+	"GOST2012-MAGMA-MAGMAOMAC",
+	"IANA-GOST2012-GOST8912-GOST8912",
+	"LEGACY-GOST2012-GOST8912-GOST8912",
+    };
+    size_t i;
+    for (i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); i++) {
+	ret |= test("gost2012_256", "A", ciphers[i]);
+	ret |= test("gost2012_256", "B", ciphers[i]);
+	ret |= test("gost2012_256", "C", ciphers[i]);
+	ret |= test("gost2012_256", "TCA", ciphers[i]);
+	ret |= test("gost2012_512", "A", ciphers[i]);
+	ret |= test("gost2012_512", "B", ciphers[i]);
+	ret |= test("gost2012_512", "C", ciphers[i]);
+    }
 
     if (ret)
 	printf(cDRED "= Some tests FAILED!\n" cNORM);

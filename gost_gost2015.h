@@ -44,6 +44,7 @@ typedef struct {
     } nonce, Yi, Zi, EKi, Hi, len, ACi, mul, sum, tag;
 
     unsigned int mres, ares;
+    int y_set;                  /* Y_1 and Z_1 are computed */
     block128_f block;
     mgm_blocks_f blocks;
     mul128_f mul_gf;

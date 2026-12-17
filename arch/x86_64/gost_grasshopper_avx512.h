@@ -34,6 +34,9 @@ extern "C" {
 // shorter inputs are processed four blocks per register in natural layout
 #define GRASSHOPPER_AVX512_MIN_BLOCKS 44
 
+// the same for CTR, whose natural layout code costs a little more per block
+#define GRASSHOPPER_AVX512_CTR_MIN_BLOCKS 38
+
 #if defined(GRASSHOPPER_AVX512)
 
 GOST_INTERNAL extern int grasshopper_avx512_supported(void);
@@ -62,6 +65,14 @@ GOST_INTERNAL extern void grasshopper_decrypt_lanes_avx512(grasshopper_round_key
 
 GOST_INTERNAL extern void grasshopper_ctr_avx512(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
                                    const uint8_t* source, uint8_t* target, size_t blocks);
+/*
+ * The same for len bytes, the last block may be partial: the counter is
+ * advanced by (len + 15) / 16 and the keystream of the last block is
+ * stored to last (16 bytes) if it is not NULL
+ */
+GOST_INTERNAL extern void grasshopper_ctr_bytes_avx512(grasshopper_round_keys_t* subkeys,
+                                         grasshopper_w128_t* counter, const uint8_t* source,
+                                         uint8_t* target, size_t len, uint8_t* last);
 
 #endif
 

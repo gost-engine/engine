@@ -305,6 +305,7 @@ int gost_mgm128_setiv(mgm128_context *ctx, const unsigned char *iv,
     ctx->len.u[1] = 0;          /* message length */
     ctx->ares = 0;
     ctx->mres = 0;
+    ctx->y_set = 0;
 
     ctx->ACi.u[0] = 0;
     ctx->ACi.u[1] = 0;
@@ -432,33 +433,142 @@ static void mgm_bulk_aad(mgm128_context *ctx, const unsigned char *aad,
     OPENSSL_cleanse(buf, used);
 }
 
-static void mgm_bulk_crypt(mgm128_context *ctx, const unsigned char *in,
-                           unsigned char *out, size_t blocks, int enc)
+/*
+ * Z_1 = E_K(1 || nonce) and Y_1 = E_K(0 || nonce) by one multi-block call,
+ * when the first AAD or data comes
+ */
+static void mgm_start(mgm128_context *ctx)
 {
-    unsigned char buf[2 * MGM_CHUNK_BYTES];
+    unsigned char buf[32];
+    int bl = ctx->blocklen;
+
+    memcpy(buf, ctx->nonce.c, bl);
+    buf[0] |= 0x80;
+    memcpy(buf + bl, ctx->nonce.c, bl);
+    buf[bl] &= 0x7f;
+    mgm_encrypt_blocks(ctx, buf, 2);
+    memcpy(ctx->Zi.c, buf, bl);
+    memcpy(ctx->Yi.c, buf + bl, bl);
+    OPENSSL_cleanse(buf, sizeof(buf));
+    ctx->y_set = 1;
+}
+
+/*
+ * blocks full blocks and tail more bytes (tail < blocklen) of data, with
+ * one multi-block call per chunk for all the encryptions which do not
+ * depend on each other: E_K(Y_i) of the blocks and of the partial one,
+ * H_i = E_K(Z_i) of the blocks and, if pend, of the block in ACi (the
+ * padded rest of the AAD or a data block completed by this call), which
+ * comes first. The partial block is left in ACi, its keystream in EKi.
+ */
+static void mgm_bulk_crypt(mgm128_context *ctx, const unsigned char *in,
+                           unsigned char *out, size_t blocks, size_t tail,
+                           int pend, int enc)
+{
+    unsigned char buf[2 * MGM_CHUNK_BYTES + 2 * 16];
     int bl = ctx->blocklen;
     size_t chunk = MGM_CHUNK_BYTES / bl, used = 0;
 
-    while (blocks) {
+    do {
         size_t n = blocks < chunk ? blocks : chunk;
         size_t len = n * bl;
-        unsigned char *h = buf + len;
+        size_t ny = n + (n == blocks && tail ? 1 : 0);  /* + partial block */
+        size_t nz = n + (pend ? 1 : 0);                 /* + pending block */
+        unsigned char *h = buf + ny * bl;
+        size_t j;
 
-        mgm_counters(buf, ctx->Yi.c, bl, bl / 2, n);        // Y_i
-        mgm_counters(h, ctx->Zi.c, bl, 0, n);               // Z_i
-        mgm_encrypt_blocks(ctx, buf, 2 * n);                // E_K(Y_i), H_i = E_K(Z_i)
+        mgm_counters(buf, ctx->Yi.c, bl, bl / 2, ny);       // Y_i
+        mgm_counters(h, ctx->Zi.c, bl, 0, nz);              // Z_i
+        mgm_encrypt_blocks(ctx, buf, ny + nz);              // E_K(Y_i), H_i = E_K(Z_i)
+        if (pend) {
+            gost_mgm_gf_sum(bl, ctx->sum.c, h, ctx->ACi.c, 1);  // H_i (x) [A_i or C_i]
+            h += bl;
+            pend = 0;
+        }
         if (!enc)
             gost_mgm_gf_sum(bl, ctx->sum.c, h, in, n);      // sum of H_i (x) C_i
         mgm_xor(out, in, buf, len);                         // C_i = P_i (xor) E_K(Y_i)
         if (enc)
             gost_mgm_gf_sum(bl, ctx->sum.c, h, out, n);
-        if (2 * len > used)
-            used = 2 * len;
+        if (ny > n) {
+            /* the partial block: keystream and the bytes so far */
+            memcpy(ctx->EKi.c, buf + len, bl);
+            for (j = 0; j < tail; j++) {
+                unsigned char c = in[len + j];
+
+                out[len + j] = c ^ ctx->EKi.c[j];
+                ctx->ACi.c[j] = enc ? out[len + j] : c;
+            }
+        }
+        if ((ny + nz) * bl > used)
+            used = (ny + nz) * bl;
         in += len;
         out += len;
         blocks -= n;
-    }
+    } while (blocks);
     OPENSSL_cleanse(buf, used);
+}
+
+/*
+ * Encryption and decryption: the rest of a partial block from the previous
+ * call byte by byte, then everything else with mgm_bulk_crypt()
+ */
+static int mgm_crypt(mgm128_context *ctx, const unsigned char *in,
+                     unsigned char *out, size_t len, int enc, int func)
+{
+    size_t i = 0;
+    unsigned int n;
+    uint64_t alen = ctx->len.u[0];
+    uint64_t mlen = ctx->len.u[1];
+    int bl = ctx->blocklen, pend = 0;
+
+    if (mlen == 0 && !ctx->y_set)
+        mgm_start(ctx);                             // Z_1, Y_1
+
+    mlen += len;
+    if (mlen > ((ossl_uintmax_t)(1) << (bl * 4 - 3)) ||     // < 2^(n/2)  (len stores in bytes)
+        (sizeof(len) == 8 && mlen < len) ||
+        (mlen + alen) > ((ossl_uintmax_t)(1) << (bl * 4 - 3))) {
+            GOSTerr(func, GOST_R_DATA_TOO_LARGE);
+            return -1;
+        }
+    ctx->len.u[1] = mlen;
+
+    if (ctx->ares) {
+        /* First call to encrypt finalizes AAD: H_i with the data below */
+        memset(ctx->ACi.c + ctx->ares, 0, bl - ctx->ares);
+        ctx->ares = 0;
+        pend = 1;
+    }
+
+    n = ctx->mres % bl;
+    if (n) {
+        /* the partial block of the previous call */
+        for (; i < len && n; i++) {
+            unsigned char c = in[i];
+
+            out[i] = c ^ ctx->EKi.c[n];             // C_i = P_i (xor) E_K(Y_i)
+            ctx->ACi.c[n] = enc ? out[i] : c;
+            n = (n + 1) % bl;
+        }
+        ctx->mres = n;
+        if (n == 0) {
+            if (i < len) {
+                pend = 1;                           // H_i with the data below
+            } else {
+                (*ctx->block) (ctx->Zi.c, ctx->Hi.c, ctx->key);         // H_i = E_K(Z_i)
+                gost_mgm_gf_sum(bl, ctx->sum.c, ctx->Hi.c, ctx->ACi.c, 1);  // H_i (x) C_i
+                inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
+            }
+        }
+    }
+    if (i < len || pend) {
+        size_t rest = len - i;
+
+        mgm_bulk_crypt(ctx, in + i, out + i, rest / bl, rest % bl, pend, enc);
+        ctx->mres = (unsigned int)(rest % bl);
+    }
+    return 0;
 }
 
 int gost_mgm128_aad(mgm128_context *ctx, const unsigned char *aad,
@@ -478,10 +588,8 @@ int gost_mgm128_aad(mgm128_context *ctx, const unsigned char *aad,
         return -2;
     }
 
-    if (alen == 0) {
-        ctx->nonce.c[0] |= 0x80;
-        (*block) (ctx->nonce.c, ctx->Zi.c, key);    // Z_1 = E_K(1 || nonce)
-    }
+    if (alen == 0 && !ctx->y_set)
+        mgm_start(ctx);                             // Z_1, Y_1
 
     alen += len;
     if (alen > ((ossl_uintmax_t)(1) << (bl * 4 - 3)) ||      // < 2^(n/2)  (len stores in bytes)
@@ -531,152 +639,13 @@ int gost_mgm128_aad(mgm128_context *ctx, const unsigned char *aad,
 int gost_mgm128_encrypt(mgm128_context *ctx, const unsigned char *in,
                           unsigned char *out, size_t len)
 {
-    size_t i;
-    unsigned int n, mres;
-    uint64_t alen = ctx->len.u[0];
-    uint64_t mlen = ctx->len.u[1];
-    block128_f block = ctx->block;
-    mul128_f mul_gf = ctx->mul_gf;
-    void *key = ctx->key;
-    int bl = ctx->blocklen;
-
-    if (mlen == 0) {
-        if (alen == 0) {
-            ctx->nonce.c[0] |= 0x80;
-            (*block) (ctx->nonce.c, ctx->Zi.c, key);    // Z_1 = E_K(1 || nonce)
-        }
-        ctx->nonce.c[0] &= 0x7f;
-        (*block) (ctx->nonce.c, ctx->Yi.c, key);    // Y_1 = E_K(0 || nonce)
-    }
-
-    mlen += len;
-
-    if (mlen > ((ossl_uintmax_t)(1) << (bl * 4 - 3)) ||     // < 2^(n/2)  (len stores in bytes)
-        (sizeof(len) == 8 && mlen < len) ||
-        (mlen + alen) > ((ossl_uintmax_t)(1) << (bl * 4 - 3))) {
-            GOSTerr(GOST_F_GOST_MGM128_ENCRYPT,
-                    GOST_R_DATA_TOO_LARGE);
-            return -1;
-        }
-    ctx->len.u[1] = mlen;
-
-    mres = ctx->mres;
-
-    if (ctx->ares) {
-        /* First call to encrypt finalizes AAD */
-        memset(ctx->ACi.c + ctx->ares, 0, bl - ctx->ares);
-        (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-        mul_gf(ctx->mul.u, ctx->Hi.u, ctx->ACi.u);              // H_i (x) A_i
-        grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-            (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
-        inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
-
-        ctx->ares = 0;
-    }
-
-    n = mres % bl;
-    for (i = 0; i < len; ++i) {
-        if (n == 0 && len - i >= (size_t)bl) {
-            size_t blocks = (len - i) / bl;
-
-            mgm_bulk_crypt(ctx, in + i, out + i, blocks, 1);
-            i += blocks * bl;
-            if (i == len)
-                break;
-        }
-        if (n == 0) {
-            (*block) (ctx->Yi.c, ctx->EKi.c, key);          // E_K(Y_i)
-            inc_counter(ctx->Yi.c + bl / 2, bl / 2);        // Y_i = incr_r(Y_{i-1})
-        }
-        ctx->ACi.c[n] = out[i] = in[i] ^ ctx->EKi.c[n];     // C_i = P_i (xor) E_K(Y_i)
-        mres = n = (n + 1) % bl;
-        if (n == 0) {
-            (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-            mul_gf(ctx->mul.u, ctx->Hi.u, ctx->ACi.u);              // H_i (x) C_i
-            grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-                (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
-            inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
-        }
-    }
-
-    ctx->mres = mres;
-    return 0;
+    return mgm_crypt(ctx, in, out, len, 1, GOST_F_GOST_MGM128_ENCRYPT);
 }
 
 int gost_mgm128_decrypt(mgm128_context *ctx, const unsigned char *in,
                           unsigned char *out, size_t len)
 {
-    size_t i;
-    unsigned int n, mres;
-    uint64_t alen = ctx->len.u[0];
-    uint64_t mlen = ctx->len.u[1];
-    block128_f block = ctx->block;
-    mul128_f mul_gf = ctx->mul_gf;
-    void *key = ctx->key;
-    int bl = ctx->blocklen;
-
-    if (mlen == 0) {
-        if (alen == 0) {
-            ctx->nonce.c[0] |= 0x80;
-            (*block) (ctx->nonce.c, ctx->Zi.c, key);    // Z_1 = E_K(1 || nonce)
-        }
-        ctx->nonce.c[0] &= 0x7f;
-        (*block) (ctx->nonce.c, ctx->Yi.c, key);  // Y_1 = E_K(0 || nonce)
-    }
-
-    mlen += len;
-    if (mlen > ((ossl_uintmax_t)(1) << (bl * 4 - 3)) ||     // < 2^(n/2)  (len stores in bytes)
-        (sizeof(len) == 8 && mlen < len) ||
-        (mlen + alen) > ((ossl_uintmax_t)(1) << (bl * 4 - 3))) {
-            GOSTerr(GOST_F_GOST_MGM128_DECRYPT,
-                    GOST_R_DATA_TOO_LARGE);
-            return -1;
-        }
-    ctx->len.u[1] = mlen;
-
-    mres = ctx->mres;
-
-    if (ctx->ares) {
-        /* First call to encrypt finalizes AAD */
-        memset(ctx->ACi.c + ctx->ares, 0, bl - ctx->ares);
-        (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-        mul_gf(ctx->mul.u, ctx->Hi.u, ctx->ACi.u);              // H_i (x) A_i
-        grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-            (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
-        inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
-
-        ctx->ares = 0;
-    }
-
-    n = mres % bl;
-    for (i = 0; i < len; ++i) {
-        uint8_t c;
-        if (n == 0 && len - i >= (size_t)bl) {
-            size_t blocks = (len - i) / bl;
-
-            mgm_bulk_crypt(ctx, in + i, out + i, blocks, 0);
-            i += blocks * bl;
-            if (i == len)
-                break;
-        }
-        if (n == 0) {
-            (*block) (ctx->Yi.c, ctx->EKi.c, key);      // E_K(Y_i)
-            inc_counter(ctx->Yi.c + bl / 2, bl / 2);    // Y_i = incr_r(Y_{i-1})
-        }
-        ctx->ACi.c[n] = c = in[i];
-        out[i] = c ^ ctx->EKi.c[n];             // P_i = C_i (xor) E_K(Y_i)
-        mres = n = (n + 1) % bl;
-        if (n == 0) {
-            (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-            mul_gf(ctx->mul.u, ctx->Hi.u, ctx->ACi.u);              // H_i (x) C_i
-            grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-                (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
-            inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
-        }
-    }
-
-    ctx->mres = mres;
-    return 0;
+    return mgm_crypt(ctx, in, out, len, 0, GOST_F_GOST_MGM128_DECRYPT);
 }
 
 int gost_mgm128_finish(mgm128_context *ctx, const unsigned char *tag,
@@ -685,17 +654,24 @@ int gost_mgm128_finish(mgm128_context *ctx, const unsigned char *tag,
     uint64_t alen = ctx->len.u[0] << 3;
     uint64_t clen = ctx->len.u[1] << 3;
     block128_f block = ctx->block;
-    mul128_f mul_gf = ctx->mul_gf;
     void *key = ctx->key;
     int bl = ctx->blocklen;
+    unsigned char h[32];
+    int np = ctx->mres || ctx->ares;
 
-    if (ctx->mres || ctx->ares) {
-        /* First call to encrypt finalizes AAD/ENC */
+    /*
+     * H_i of the partial block (if any) and of the lengths by one
+     * multi-block call
+     */
+    memcpy(h, ctx->Zi.c, bl);
+    memcpy(h + bl, ctx->Zi.c, bl);
+    if (np)
+        inc_counter(h + bl, bl / 2);
+    mgm_encrypt_blocks(ctx, h, 1 + np);
+    if (np) {
+        /* The partial block finalizes AAD/ENC */
         memset(ctx->ACi.c + ctx->ares + ctx->mres, 0, bl - (ctx->ares + ctx->mres));
-        (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-        mul_gf(ctx->mul.u, ctx->Hi.u, ctx->ACi.u);              // H_i (x) [A_i or C_i]
-        grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-            (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
+        gost_mgm_gf_sum(bl, ctx->sum.c, h, ctx->ACi.c, 1);    // H_i (x) [A_i or C_i]
         inc_counter(ctx->Zi.c, bl / 2);                         // Z_{i+1} = incr_l(Z_i)
     }
 
@@ -715,10 +691,8 @@ int gost_mgm128_finish(mgm128_context *ctx, const unsigned char *tag,
         ctx->len.u[1] = 0;
     }
 
-    (*block) (ctx->Zi.c, ctx->Hi.c, key);                   // H_i = E_K(Z_i)
-    mul_gf(ctx->mul.u, ctx->Hi.u, ctx->len.u);              // H_i (x) (len(A) || len(C))
-    grasshopper_plus128((grasshopper_w128_t*)ctx->sum.u,    // acc XOR
-            (grasshopper_w128_t*)ctx->sum.u, (grasshopper_w128_t*)ctx->mul.u);
+    gost_mgm_gf_sum(bl, ctx->sum.c, h + np * bl, ctx->len.c, 1);  // H_i (x) (len(A) || len(C))
+    OPENSSL_cleanse(h, sizeof(h));
     (*block) (ctx->sum.c, ctx->tag.c, key);                 // E_K(sum)
 
     if (tag && len <= sizeof(ctx->tag))

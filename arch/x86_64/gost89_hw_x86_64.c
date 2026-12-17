@@ -15,7 +15,8 @@
 # define GOST89_HW_X86_64(name, min) {                                 \
         name, min, gost_enc_avx2, gost_dec_avx2, magma_enc_avx2,              \
         magma_dec_avx2, gost_dec_cbc_avx2, magma_dec_cbc_avx2,          \
-        magma_ctr_avx2, gost89_avx2_xor, gost89_avx2_enc4               \
+        magma_ctr_avx2, gost89_avx2_xor, gost89_avx2_enc4,              \
+        magma_ctr_bytes_avx2                                            \
     }
 
 static const GOST89_HW gost89_hw_avx2 =
@@ -35,7 +36,7 @@ static const GOST89_HW gost89_hw_avx512 =
 static const GOST89_HW gost89_hw_ssse3 = {
     "ssse3", GOST89_SSSE3_MIN_BLOCKS, gost_enc_ssse3, gost_dec_ssse3,
     magma_enc_ssse3, magma_dec_ssse3, gost_dec_cbc_ssse3,
-    magma_dec_cbc_ssse3, magma_ctr_ssse3, gost89_ssse3_xor, NULL
+    magma_dec_cbc_ssse3, magma_ctr_ssse3, gost89_ssse3_xor, NULL, NULL
 };
 #endif
 

@@ -526,105 +526,6 @@ GOST_SIMD_WIPE void grasshopper_encrypt64_avx512(grasshopper_round_keys_t* subke
 }
 
 /*
- * CTR mode: target = source ^ E(counter + i), counters are generated in
- * registers. Register i holds blocks 4 * i .. 4 * i + 3 before transposition,
- * a 128-bit lane is (lo, hi) of the counter, bytes are reversed to big-endian.
- */
-GRASSHOPPER_AVX512_TARGET
-static void grasshopper_avx512_ctr64(grasshopper_round_keys_t* subkeys, uint64_t hi, uint64_t lo,
-                                     const uint8_t* source, uint8_t* target, size_t blocks) {
-    const __m512i base = _mm512_set_epi64((long long) hi, (long long) lo, (long long) hi, (long long) lo,
-                                          (long long) hi, (long long) lo, (long long) hi, (long long) lo);
-    const __m512i one = _mm512_set1_epi64(1);
-    const __m512i bswap = _mm512_broadcast_i32x4(_mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8,
-                                                               7, 6, 5, 4, 3, 2, 1, 0));
-    size_t len = blocks * GRASSHOPPER_BLOCK_SIZE;
-    __m512i x[16];
-    int i;
-
-    for (i = 0; i < 16; i++) {
-        __m512i v = _mm512_add_epi64(base, _mm512_setr_epi64(4 * i, 0, 4 * i + 1, 0,
-                                                             4 * i + 2, 0, 4 * i + 3, 0));
-        // carry from the low half (even qwords) to the high half (odd qwords)
-        __mmask8 carry = _mm512_mask_cmplt_epu64_mask(0x55, v, base);
-
-        v = _mm512_mask_add_epi64(v, (__mmask8) (carry << 1), v, one);
-        x[i] = _mm512_shuffle_epi8(v, bswap);
-    }
-    grasshopper_avx512_transpose(x);
-    grasshopper_avx512_encrypt(subkeys, x);
-    grasshopper_avx512_transpose(x);
-    for (i = 0; i < 16; i++) {
-        __mmask64 m = grasshopper_avx512_mask(len, i);
-
-        x[i] = _mm512_xor_si512(x[i], _mm512_maskz_loadu_epi8(m, source + 64 * i));
-        _mm512_mask_storeu_epi8(target + 64 * i, m, x[i]);
-    }
-}
-
-// memset called through volatile pointer is not optimized out
-static void* (*const volatile grasshopper_avx512_memset)(void*, int, size_t) = memset;
-
-static void grasshopper_avx512_wipe(void* p, size_t len) {
-    grasshopper_avx512_memset(p, 0, len);
-}
-
-// short CTR input, counters are encrypted in natural layout
-static void grasshopper_avx512_ctr_lanes(grasshopper_round_keys_t* subkeys, uint64_t hi, uint64_t lo,
-                                         const uint8_t* source, uint8_t* target, size_t blocks) {
-    uint8_t buffer[GRASSHOPPER_AVX512_MIN_BLOCKS * GRASSHOPPER_BLOCK_SIZE];
-    size_t i;
-    int j;
-
-    for (i = 0; i < blocks; i++) {
-        uint64_t l = lo + i, h = hi + (l < lo);
-
-        for (j = 7; j >= 0; j--) {
-            buffer[i * GRASSHOPPER_BLOCK_SIZE + j] = (uint8_t) h;
-            buffer[i * GRASSHOPPER_BLOCK_SIZE + j + 8] = (uint8_t) l;
-            h >>= 8;
-            l >>= 8;
-        }
-    }
-    grasshopper_encrypt_lanes_avx512(subkeys, buffer, buffer, blocks);
-    for (i = 0; i < blocks * GRASSHOPPER_BLOCK_SIZE; i++) {
-        target[i] = source[i] ^ buffer[i];
-    }
-    grasshopper_avx512_wipe(buffer, blocks * GRASSHOPPER_BLOCK_SIZE);
-}
-
-GRASSHOPPER_AVX512_TARGET GOST_SIMD_WIPE void grasshopper_ctr_avx512(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
-                            const uint8_t* source, uint8_t* target, size_t blocks) {
-    uint64_t hi = 0, lo = 0, old;
-    size_t n;
-    int i;
-
-    for (i = 0; i < 8; i++) {
-        hi = hi << 8 | counter->b[i];
-        lo = lo << 8 | counter->b[i + 8];
-    }
-    for (; blocks > 0; blocks -= n) {
-        n = blocks < GRASSHOPPER_AVX512_PARALLEL_BLOCKS ? blocks : GRASSHOPPER_AVX512_PARALLEL_BLOCKS;
-        if (n >= GRASSHOPPER_AVX512_MIN_BLOCKS) {
-            grasshopper_avx512_ctr64(subkeys, hi, lo, source, target, n);
-        } else {
-            grasshopper_avx512_ctr_lanes(subkeys, hi, lo, source, target, n);
-        }
-        old = lo;
-        lo += n;
-        hi += lo < old;
-        source += n * GRASSHOPPER_BLOCK_SIZE;
-        target += n * GRASSHOPPER_BLOCK_SIZE;
-    }
-    for (i = 7; i >= 0; i--) {
-        counter->b[i] = (uint8_t) hi;
-        counter->b[i + 8] = (uint8_t) lo;
-        hi >>= 8;
-        lo >>= 8;
-    }
-}
-
-/*
  * Same schedule as grasshopper_decrypt_block(): decrypt round keys 1..9 are
  * already multiplied by L^-1, so L^-1 can be moved before the key addition.
  */
@@ -902,22 +803,29 @@ static GRASSHOPPER_AVX512_INLINE __m512i grasshopper_avx512_one_l(__m512i x, con
     return _mm512_xor_si512(x, _mm512_shuffle_i64x2(x, x, _MM_SHUFFLE(2, 3, 0, 1)));
 }
 
-// one block, latency bound callers (OMAC, CBC encryption, MGM)
+// encryption of one block copied to all lanes, the result is in all lanes
 GRASSHOPPER_AVX512_TARGET
-static void grasshopper_avx512_one_encrypt(grasshopper_round_keys_t* subkeys, const uint8_t* source,
-                                           uint8_t* target) {
+static GRASSHOPPER_AVX512_INLINE __m512i grasshopper_avx512_one_enc(grasshopper_round_keys_t* subkeys, __m512i x) {
     grasshopper_avx512_sbox_t s;
-    __m512i x = _mm512_maskz_loadu_epi8(0xFFFF, source);
     int i;
 
     grasshopper_avx512_load_sbox(&s, grasshopper_avx512_lane_pi);
-    x = grasshopper_avx512_lane_map(_mm512_shuffle_i32x4(x, x, 0), GRASSHOPPER_AVX512_TO_AES);
+    x = grasshopper_avx512_lane_map(x, GRASSHOPPER_AVX512_TO_AES);
     for (i = 0; i < 9; i++) {
         x = grasshopper_avx512_sbox(_mm512_xor_si512(x, grasshopper_avx512_lane_key(&subkeys->k[i])), &s);
         x = grasshopper_avx512_one_l(x, grasshopper_avx512_one_l_enc);
     }
     x = _mm512_xor_si512(x, grasshopper_avx512_lane_key(&subkeys->k[9]));
-    _mm512_mask_storeu_epi8(target, 0xFFFF, grasshopper_avx512_lane_map(x, GRASSHOPPER_AVX512_FROM_AES));
+    return grasshopper_avx512_lane_map(x, GRASSHOPPER_AVX512_FROM_AES);
+}
+
+// one block, latency bound callers (OMAC, CBC encryption, MGM)
+GRASSHOPPER_AVX512_TARGET
+static void grasshopper_avx512_one_encrypt(grasshopper_round_keys_t* subkeys, const uint8_t* source,
+                                           uint8_t* target) {
+    __m512i x = _mm512_maskz_loadu_epi8(0xFFFF, source);
+
+    _mm512_mask_storeu_epi8(target, 0xFFFF, grasshopper_avx512_one_enc(subkeys, _mm512_shuffle_i32x4(x, x, 0)));
 }
 
 GRASSHOPPER_AVX512_TARGET
@@ -973,6 +881,197 @@ GRASSHOPPER_AVX512_TARGET GOST_SIMD_WIPE void grasshopper_decrypt_lanes_avx512(g
     }
 }
 
+/*
+ * CTR mode: target = source ^ E(counter + i) for len bytes, the last block
+ * may be partial. Counters are generated in registers, only len bytes are
+ * read and written (masked loads and stores). A 128-bit lane is (lo, hi)
+ * of the counter, bytes are reversed to big-endian.
+ */
+GRASSHOPPER_AVX512_TARGET
+static GRASSHOPPER_AVX512_INLINE __m512i grasshopper_avx512_counters(uint64_t hi, uint64_t lo, int first) {
+    const __m512i base = _mm512_set_epi64((long long) hi, (long long) lo, (long long) hi, (long long) lo,
+                                          (long long) hi, (long long) lo, (long long) hi, (long long) lo);
+    const __m512i bswap = _mm512_broadcast_i32x4(_mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8,
+                                                               7, 6, 5, 4, 3, 2, 1, 0));
+    __m512i v = _mm512_add_epi64(base, _mm512_setr_epi64(first, 0, first + 1, 0,
+                                                         first + 2, 0, first + 3, 0));
+    // carry from the low half (even qwords) to the high half (odd qwords)
+    __mmask8 carry = _mm512_mask_cmplt_epu64_mask(0x55, v, base);
+
+    v = _mm512_mask_add_epi64(v, (__mmask8) (carry << 1), v, _mm512_set1_epi64(1));
+    return _mm512_shuffle_epi8(v, bswap);
+}
+
+/*
+ * Keystream register x holds bytes off .. off + 63 of the run of len bytes:
+ * if the block of the last byte is there, it is stored to last
+ */
+GRASSHOPPER_AVX512_TARGET
+static GRASSHOPPER_AVX512_INLINE void grasshopper_avx512_last(__m512i x, size_t off, size_t len, uint8_t* last) {
+    size_t lastoff = (len - 1) & ~(size_t) (GRASSHOPPER_BLOCK_SIZE - 1);
+
+    if (last != NULL && lastoff >= off && lastoff < off + 64) {
+        long long q = (long long) ((lastoff - off) / GRASSHOPPER_BLOCK_SIZE);
+
+        // lane q to lane 0
+        x = _mm512_permutexvar_epi64(_mm512_set_epi64(0, 0, 0, 0, 0, 0, 2 * q + 1, 2 * q), x);
+        _mm512_mask_storeu_epi8(last, 0xFFFF, x);
+    }
+}
+
+/*
+ * up to 64 blocks, transposed layout; with_last is a constant after
+ * inlining: the passes without the last block (all but the last pass of a
+ * call) do not carry its extraction, which costs register spills
+ */
+GRASSHOPPER_AVX512_TARGET
+static GRASSHOPPER_AVX512_INLINE void grasshopper_avx512_ctr64_body(grasshopper_round_keys_t* subkeys,
+                                                                    uint64_t hi, uint64_t lo,
+                                                                    const uint8_t* source, uint8_t* target,
+                                                                    size_t len, uint8_t* last,
+                                                                    const int with_last) {
+    __m512i x[16];
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        x[i] = grasshopper_avx512_counters(hi, lo, 4 * i);
+    }
+    grasshopper_avx512_transpose(x);
+    grasshopper_avx512_encrypt(subkeys, x);
+    grasshopper_avx512_transpose(x);
+    for (i = 0; i < 16; i++) {
+        __mmask64 m = grasshopper_avx512_mask(len, i);
+
+        if (with_last) {
+            grasshopper_avx512_last(x[i], (size_t) i * 64, len, last);
+        }
+        x[i] = _mm512_xor_si512(x[i], _mm512_maskz_loadu_epi8(m, source + 64 * i));
+        _mm512_mask_storeu_epi8(target + 64 * i, m, x[i]);
+    }
+}
+
+GRASSHOPPER_AVX512_TARGET
+static void grasshopper_avx512_ctr64(grasshopper_round_keys_t* subkeys, uint64_t hi, uint64_t lo,
+                                     const uint8_t* source, uint8_t* target, size_t len) {
+    grasshopper_avx512_ctr64_body(subkeys, hi, lo, source, target, len, NULL, 0);
+}
+
+GRASSHOPPER_AVX512_TARGET
+static void grasshopper_avx512_ctr64_last(grasshopper_round_keys_t* subkeys, uint64_t hi, uint64_t lo,
+                                          const uint8_t* source, uint8_t* target, size_t len, uint8_t* last) {
+    grasshopper_avx512_ctr64_body(subkeys, hi, lo, source, target, len, last, 1);
+}
+
+/*
+ * Up to 8 blocks (len <= 128) in natural layout, as lane_encrypt4 and
+ * lane_encrypt8 with the counters made in registers: one register for up
+ * to 4 blocks, two for more
+ */
+GRASSHOPPER_AVX512_TARGET
+static void grasshopper_avx512_lane_ctr(grasshopper_round_keys_t* subkeys, uint64_t hi, uint64_t lo,
+                                        const uint8_t* source, uint8_t* target, size_t len, uint8_t* last) {
+    __mmask64 m0 = grasshopper_avx512_mask(len, 0), m1 = grasshopper_avx512_mask(len, 1);
+    grasshopper_avx512_sbox_t s;
+    __m512i x0, x1, k;
+    int i;
+
+    grasshopper_avx512_load_sbox(&s, grasshopper_avx512_lane_pi);
+    x0 = grasshopper_avx512_lane_map(grasshopper_avx512_counters(hi, lo, 0), GRASSHOPPER_AVX512_TO_AES);
+    if (len <= 4 * GRASSHOPPER_BLOCK_SIZE) {
+        for (i = 0; i < 9; i++) {
+            x0 = grasshopper_avx512_sbox(_mm512_xor_si512(x0, grasshopper_avx512_lane_key(&subkeys->k[i])), &s);
+            x0 = grasshopper_avx512_lane_l1(x0, grasshopper_avx512_lane_l_enc);
+        }
+        k = grasshopper_avx512_lane_key(&subkeys->k[9]);
+        x0 = grasshopper_avx512_lane_map(_mm512_xor_si512(x0, k), GRASSHOPPER_AVX512_FROM_AES);
+        grasshopper_avx512_last(x0, 0, len, last);
+        _mm512_mask_storeu_epi8(target, m0, _mm512_xor_si512(x0, _mm512_maskz_loadu_epi8(m0, source)));
+        return;
+    }
+    x1 = grasshopper_avx512_lane_map(grasshopper_avx512_counters(hi, lo, 4), GRASSHOPPER_AVX512_TO_AES);
+    for (i = 0; i < 9; i++) {
+        grasshopper_avx512_lane_ks(&x0, &x1, &subkeys->k[i], &s);
+        grasshopper_avx512_lane_l(&x0, &x1, grasshopper_avx512_lane_l_enc);
+    }
+    k = grasshopper_avx512_lane_key(&subkeys->k[9]);
+    x0 = grasshopper_avx512_lane_map(_mm512_xor_si512(x0, k), GRASSHOPPER_AVX512_FROM_AES);
+    x1 = grasshopper_avx512_lane_map(_mm512_xor_si512(x1, k), GRASSHOPPER_AVX512_FROM_AES);
+    grasshopper_avx512_last(x0, 0, len, last);
+    grasshopper_avx512_last(x1, 64, len, last);
+    _mm512_mask_storeu_epi8(target, m0, _mm512_xor_si512(x0, _mm512_maskz_loadu_epi8(m0, source)));
+    _mm512_mask_storeu_epi8(target + 64, m1, _mm512_xor_si512(x1, _mm512_maskz_loadu_epi8(m1, source + 64)));
+}
+
+// counter (hi, lo) advanced by n
+static GRASSHOPPER_AVX512_INLINE void grasshopper_avx512_ctr_add(uint64_t* hi, uint64_t* lo, size_t n) {
+    uint64_t old = *lo;
+
+    *lo += n;
+    *hi += *lo < old;
+}
+
+/*
+ * len bytes: passes of 64 blocks, a shorter rest in natural layout by 8
+ * blocks if it has fewer than GRASSHOPPER_AVX512_CTR_MIN_BLOCKS blocks, a
+ * single block by the code of single blocks
+ */
+GRASSHOPPER_AVX512_TARGET
+static void grasshopper_avx512_ctr_len(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
+                                       const uint8_t* source, uint8_t* target, size_t len, uint8_t* last) {
+    const size_t pass = GRASSHOPPER_AVX512_PARALLEL_BLOCKS * GRASSHOPPER_BLOCK_SIZE;
+    const size_t lane = 8 * GRASSHOPPER_BLOCK_SIZE;
+    uint64_t hi = 0, lo = 0;
+    size_t n;
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        hi = hi << 8 | counter->b[i];
+        lo = lo << 8 | counter->b[i + 8];
+    }
+    for (; len > 0; len -= n) {
+        n = len < pass ? len : pass;
+        if ((n + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE >= GRASSHOPPER_AVX512_CTR_MIN_BLOCKS) {
+            if (last != NULL && n == len) {
+                grasshopper_avx512_ctr64_last(subkeys, hi, lo, source, target, n, last);
+            } else {
+                grasshopper_avx512_ctr64(subkeys, hi, lo, source, target, n);
+            }
+            grasshopper_avx512_ctr_add(&hi, &lo, (n + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE);
+        } else if (n <= GRASSHOPPER_BLOCK_SIZE) {
+            // one block (the last one): the latency bound code of single blocks
+            __mmask64 m = grasshopper_avx512_mask(n, 0);
+            __m512i x = grasshopper_avx512_counters(hi, lo, 0);
+
+            x = grasshopper_avx512_one_enc(subkeys, _mm512_shuffle_i32x4(x, x, 0));
+            grasshopper_avx512_last(x, 0, GRASSHOPPER_BLOCK_SIZE, last);
+            _mm512_mask_storeu_epi8(target, m, _mm512_xor_si512(x, _mm512_maskz_loadu_epi8(m, source)));
+            grasshopper_avx512_ctr_add(&hi, &lo, 1);
+        } else {
+            n = len < lane ? len : lane;
+            grasshopper_avx512_lane_ctr(subkeys, hi, lo, source, target, n, n == len ? last : NULL);
+            grasshopper_avx512_ctr_add(&hi, &lo, (n + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE);
+        }
+        source += n;
+        target += n;
+    }
+    for (i = 7; i >= 0; i--) {
+        counter->b[i] = (uint8_t) hi;
+        counter->b[i + 8] = (uint8_t) lo;
+        hi >>= 8;
+        lo >>= 8;
+    }
+}
+
+GRASSHOPPER_AVX512_TARGET GOST_SIMD_WIPE void grasshopper_ctr_avx512(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
+                            const uint8_t* source, uint8_t* target, size_t blocks) {
+    grasshopper_avx512_ctr_len(subkeys, counter, source, target, blocks * GRASSHOPPER_BLOCK_SIZE, NULL);
+}
+
+GRASSHOPPER_AVX512_TARGET GOST_SIMD_WIPE void grasshopper_ctr_bytes_avx512(grasshopper_round_keys_t* subkeys,
+                                  grasshopper_w128_t* counter, const uint8_t* source,
+                                  uint8_t* target, size_t len, uint8_t* last) {
+    grasshopper_avx512_ctr_len(subkeys, counter, source, target, len, last);
+}
 #endif /* GRASSHOPPER_AVX512 */
 
 #if defined(__cplusplus)

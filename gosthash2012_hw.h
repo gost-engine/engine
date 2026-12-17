@@ -26,6 +26,9 @@ typedef struct gosthash2012_hw_st {
     void (*g2) (union uint512_u *h0, const union uint512_u *N0,
                 const union uint512_u *m0, union uint512_u *h1,
                 const union uint512_u *N1, const union uint512_u *m1);
+    /* g() of four independent states, NULL if g2() is as fast */
+    void (*g4) (union uint512_u *const h[4], const union uint512_u *const N[4],
+                const union uint512_u *const m[4]);
 } GOSTHASH2012_HW;
 
 /* The code for this CPU, NULL if there is none (the generic code only) */

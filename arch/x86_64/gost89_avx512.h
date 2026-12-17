@@ -66,12 +66,13 @@ GOST_INTERNAL void gost89_avx512_enc4(const gost_ctx * c, const byte * keys,
                         const byte * in, byte * out);
 
 /*
- * Magma CTR mode, 64-bit big-endian counter in iv is advanced by blocks.
- * Counters are generated in registers. The last keystream block is stored
- * to last (8 bytes) if it is not NULL.
+ * Magma CTR mode for len bytes (the last block may be partial), the 64-bit
+ * big-endian counter in iv is advanced by (len + 7) / 8 blocks. Counters
+ * are generated in registers. The keystream of the last (partial) block is
+ * stored to last (8 bytes) if it is not NULL.
  */
 GOST_INTERNAL void gost89_avx512_ctr(const gost89_avx512_ks * ks, byte * iv,
-                       const byte * in, byte * out, size_t blocks,
+                       const byte * in, byte * out, size_t len,
                        byte * last);
 
 # endif
