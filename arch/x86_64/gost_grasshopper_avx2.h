@@ -42,11 +42,12 @@ extern "C" {
 // number of blocks processed in parallel by one AVX2 pass
 #define GRASSHOPPER_AVX2_PARALLEL_BLOCKS 32
 
-// do not use AVX2 path for shorter inputs, table code is faster there
-#define GRASSHOPPER_AVX2_MIN_BLOCKS 16
+// do not use AVX2 path for shorter inputs, table code is faster there:
+// a pass (also a partial one) costs as much as about 18 blocks of it
+#define GRASSHOPPER_AVX2_MIN_BLOCKS 18
 
-// the same for the AVX2 + GFNI kernel
-#define GRASSHOPPER_AVX2_GFNI_MIN_BLOCKS 12
+// the same for the AVX2 + GFNI kernel (about 14 blocks)
+#define GRASSHOPPER_AVX2_GFNI_MIN_BLOCKS 14
 
 // blocks buffered at once by cbc and ctr helpers (one AVX-512 pass)
 #define GRASSHOPPER_AVX2_CHUNK_BLOCKS 64
@@ -74,6 +75,10 @@ GOST_INTERNAL extern void grasshopper_cbc_decrypt_blocks_avx2(grasshopper_round_
 // ctr mode with 128-bit big-endian counter, counter is advanced by blocks
 GOST_INTERNAL extern void grasshopper_ctr_blocks_avx2(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
                                         const uint8_t* source, uint8_t* target, size_t blocks);
+// the same for len bytes, the last block may be partial (see GRASSHOPPER_HW)
+GOST_INTERNAL extern void grasshopper_ctr_bytes_avx2(grasshopper_round_keys_t* subkeys,
+                                       grasshopper_w128_t* counter, const uint8_t* source,
+                                       uint8_t* target, size_t len, uint8_t* last);
 
 #endif
 

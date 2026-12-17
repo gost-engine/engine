@@ -197,6 +197,25 @@ gost_grasshopper_cipher_key(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
     grasshopper_set_decrypt_key(&c->decrypt_round_keys, &c->key);
 }
 
+/*
+ * Set 256 bit key into context for the modes which use only encryption
+ * (MGM): the decryption round keys are not computed
+ */
+static GRASSHOPPER_INLINE void
+gost_grasshopper_cipher_key_enc(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        grasshopper_copy128(&c->key.k.k[i],
+                            (const grasshopper_w128_t *)(k + i * 16));
+    }
+
+    grasshopper_set_encrypt_key(&c->encrypt_round_keys, &c->key);
+    for (i = 0; i < GRASSHOPPER_ROUND_KEYS_COUNT; i++) {
+        grasshopper_zero128(&c->decrypt_round_keys.k[i]);
+    }
+}
+
 /* Set master 256-bit key to be used in TLSTREE calculation into context */
 static GRASSHOPPER_INLINE void
 gost_grasshopper_master_key(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
@@ -457,7 +476,7 @@ gost_grasshopper_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char *key,
         return 1;
     if (key) {
         bl = GOST_cipher_ctx_iv_length(ctx);
-        gost_grasshopper_cipher_key(&mctx->ks.gh_ks, key);
+        gost_grasshopper_cipher_key_enc(&mctx->ks.gh_ks, key);
         gost_grasshopper_master_key(&mctx->ks.gh_ks, key);
         gost_tlstree_cache_clear(&mctx->tlstree);
         gost_mgm128_init(&mctx->mgm, &mctx->ks,
@@ -622,6 +641,19 @@ static int gost_grasshopper_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *o
     blocks = lasted / GRASSHOPPER_BLOCK_SIZE;
 
     iv_buffer = (grasshopper_w128_t *) iv;
+
+    /*
+     * All the rest in one call, the partial last block included: its
+     * keystream comes from the same pass, partial_buffer keeps it (it is
+     * read only after a partial block)
+     */
+    if (hw != NULL && hw->ctr_bytes != NULL
+        && (lasted + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE >= hw->min_blocks) {
+        hw->ctr_bytes(&c->c.encrypt_round_keys, iv_buffer, current_in, current_out, lasted,
+                      lasted % GRASSHOPPER_BLOCK_SIZE ? c->partial_buffer.b : NULL);
+        GOST_cipher_ctx_set_num(ctx, (unsigned int) (lasted % GRASSHOPPER_BLOCK_SIZE));
+        return inl;
+    }
 
     if (hw != NULL && blocks >= hw->min_blocks) {
         hw->ctr_blocks(&c->c.encrypt_round_keys, iv_buffer, current_in, current_out, blocks);
@@ -1228,7 +1260,7 @@ static int gost_grasshopper_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void
                     mctx->ks.gh_ks.master_key.k.b, newkey,
                     (const unsigned char *)ptr, mctx->tlstree_mode)
                   == 1) {
-                gost_grasshopper_cipher_key(&mctx->ks.gh_ks, newkey);
+                gost_grasshopper_cipher_key_enc(&mctx->ks.gh_ks, newkey);
                 gost_tlstree_cache_installed(&mctx->tlstree);
             }
             OPENSSL_cleanse(newkey, sizeof(newkey));

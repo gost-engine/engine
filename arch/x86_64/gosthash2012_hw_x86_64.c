@@ -322,8 +322,63 @@ static GOST_SIMD_WIPE void gosthash2012_avx512_g2(union uint512_u *h0,
     _mm512_storeu_si512((void *)h1, _mm512_permutexvar_epi8(tr, D1));
 }
 
+/*
+ * Four independent compressions. Two chains still leave the permutation
+ * port partly idle while an LPS waits for the previous one; with four the
+ * cost per compression is about 10% lower, and the constants are loaded and
+ * the call is made once for the four.
+ */
+# define GOST3411_AVX512_X4(op) op(0) op(1) op(2) op(3)
+
+GOST3411_AVX512_TARGET
+static GOST_SIMD_WIPE void gosthash2012_avx512_g4(union uint512_u *const h[4],
+                                   const union uint512_u *const N[4],
+                                   const union uint512_u *const m[4])
+{
+    gosthash2012_avx512_lps_t c;
+    __m512i tr, Ci, H[4], M[4], K[4], D[4];
+    int i;
+
+    gosthash2012_avx512_lps_init(&c);
+    tr = _mm512_loadu_si512((const void *)gosthash2012_avx512_transpose);
+# define GOST3411_AVX512_LOAD(k) \
+    H[k] = _mm512_permutexvar_epi8(tr, _mm512_loadu_si512((const void *)h[k])); \
+    M[k] = _mm512_permutexvar_epi8(tr, _mm512_loadu_si512((const void *)m[k])); \
+    K[k] = gosthash2012_avx512_lps(_mm512_xor_si512(H[k], \
+               _mm512_permutexvar_epi8(tr, \
+               _mm512_loadu_si512((const void *)N[k]))), &c);
+# define GOST3411_AVX512_D0(k) \
+    D[k] = gosthash2012_avx512_lps(_mm512_xor_si512(K[k], M[k]), &c);
+# define GOST3411_AVX512_K(k) \
+    K[k] = gosthash2012_avx512_lps(_mm512_xor_si512(K[k], Ci), &c);
+# define GOST3411_AVX512_D(k) \
+    D[k] = gosthash2012_avx512_lps(_mm512_xor_si512(K[k], D[k]), &c);
+# define GOST3411_AVX512_STORE(k) \
+    D[k] = _mm512_ternarylogic_epi64(K[k], D[k], \
+                                     _mm512_xor_si512(H[k], M[k]), 0x96); \
+    _mm512_storeu_si512((void *)h[k], _mm512_permutexvar_epi8(tr, D[k]));
+
+    GOST3411_AVX512_X4(GOST3411_AVX512_LOAD)
+    GOST3411_AVX512_X4(GOST3411_AVX512_D0)
+    for (i = 0; i < 11; i++) {
+        Ci = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[i]);
+        GOST3411_AVX512_X4(GOST3411_AVX512_K)
+        GOST3411_AVX512_X4(GOST3411_AVX512_D)
+    }
+    Ci = _mm512_loadu_si512((const void *)gosthash2012_avx512_c[11]);
+    GOST3411_AVX512_X4(GOST3411_AVX512_K)
+    GOST3411_AVX512_X4(GOST3411_AVX512_STORE)
+# undef GOST3411_AVX512_LOAD
+# undef GOST3411_AVX512_D0
+# undef GOST3411_AVX512_K
+# undef GOST3411_AVX512_D
+# undef GOST3411_AVX512_STORE
+}
+# undef GOST3411_AVX512_X4
+
 static const GOSTHASH2012_HW gosthash2012_hw_avx512 = {
-    "avx512", gosthash2012_avx512_g, gosthash2012_avx512_g2
+    "avx512", gosthash2012_avx512_g, gosthash2012_avx512_g2,
+    gosthash2012_avx512_g4
 };
 #endif                          /* __GOST3411_HAS_AVX512__ */
 

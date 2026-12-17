@@ -69,16 +69,23 @@ static const int gost89_avx512_dec_schedule[32] = {
     7, 6, 5, 4, 3, 2, 1, 0, 7, 6, 5, 4, 3, 2, 1, 0
 };
 
-/* b ^= ROL11(S(a + k)) */
+/*
+ * b ^= ROL11(S(a + k)). The two lookups give the low and the high nibbles
+ * of the S-box output, so ROL11(lo | hi) = ROL11(lo) ^ ROL11(hi): the two
+ * rotations run in parallel and one VPTERNLOGD makes the XOR of three,
+ * one instruction less on the dependency chain of the round (OR, ROL,
+ * XOR), which bounds the speed of up to 32 blocks.
+ */
 # define GOST89_AVX512_ROUND(a, b, k) \
     do { \
         __m512i s_ = _mm512_add_epi32(a, k); \
         __m512i il_ = _mm512_ternarylogic_epi32(s_, m0f, pos, 0xea); \
         __m512i ih_ = _mm512_ternarylogic_epi32(_mm512_srli_epi16(s_, 4), \
                                                 m0f, pos, 0xea); \
-        __m512i y_ = _mm512_or_si512(_mm512_permutexvar_epi8(il_, tlo), \
-                                     _mm512_permutexvar_epi8(ih_, thi)); \
-        b = _mm512_xor_si512(b, _mm512_rol_epi32(y_, 11)); \
+        b = _mm512_ternarylogic_epi32(b, \
+                _mm512_rol_epi32(_mm512_permutexvar_epi8(il_, tlo), 11), \
+                _mm512_rol_epi32(_mm512_permutexvar_epi8(ih_, thi), 11), \
+                0x96); \
     } while (0)
 
 /* Byte mask for 64-byte part j of a run of len bytes */
@@ -94,18 +101,20 @@ static GOST89_AVX512_INLINE __mmask64 gost89_avx512_mask(size_t len, int j)
 }
 
 /*
- * Process up to 16 * nsets blocks, nsets is a constant after inlining.
- * Missing blocks are neither read nor written (masked loads and stores).
+ * Process len bytes, up to 16 * nsets blocks, nsets is a constant after
+ * inlining. Missing bytes are neither read nor written (masked loads and
+ * stores), so the last block of CTR may be partial.
  *
  * ECB: out = E(in). CTR (ctr != NULL): out = in ^ E(counter), the 64-bit
  * big-endian counter of Magma CTR mode starts from *ctr and is generated in
- * registers; the last keystream block is stored to last if it is not NULL.
+ * registers; the keystream of the last (partial) block is stored to last
+ * if it is not NULL.
  */
 GOST89_AVX512_TARGET
 static GOST89_AVX512_INLINE void gost89_avx512_sets(const gost89_avx512_ks *
                                                     ks, const int *schedule,
                                                     int magma, const byte * in,
-                                                    byte * out, size_t blocks,
+                                                    byte * out, size_t len,
                                                     const int nsets,
                                                     const unsigned long long
                                                     *ctr, byte * last)
@@ -126,7 +135,8 @@ static GOST89_AVX512_INLINE void gost89_avx512_sets(const gost89_avx512_ks *
                                           12, 28, 13, 29, 14, 30, 15, 31);
     __m512i tlo, thi, k[8], z[8], a[4], b[4];
     __mmask64 m[8];
-    size_t len = blocks * 8;
+    /* offset of the last (partial) block */
+    size_t lastoff = (len - 1) & ~(size_t)7;
     int i, s;
 
     tlo = _mm512_loadu_si512((const void *)ks->lo);
@@ -176,12 +186,12 @@ static GOST89_AVX512_INLINE void gost89_avx512_sets(const gost89_avx512_ks *
         if (magma)
             z[i] = _mm512_shuffle_epi8(z[i], rev);
         if (ctr != NULL) {
-            if (last != NULL && len > (size_t)i * 64
-                && len <= (size_t)i * 64 + 64) {
+            if (last != NULL && lastoff >= (size_t)i * 64
+                && lastoff < (size_t)i * 64 + 64) {
                 byte tmp[64];
 
                 _mm512_storeu_si512((void *)tmp, z[i]);
-                memcpy(last, tmp + (len - (size_t)i * 64) - 8, 8);
+                memcpy(last, tmp + (lastoff - (size_t)i * 64), 8);
                 _mm512_storeu_si512((void *)tmp, _mm512_setzero_si512());
             }
             z[i] = _mm512_xor_si512(z[i],
@@ -195,54 +205,70 @@ static GOST89_AVX512_INLINE void gost89_avx512_sets(const gost89_avx512_ks *
 GOST89_AVX512_TARGET
 static void gost89_avx512_crypt64(const gost89_avx512_ks * ks,
                                   const int *schedule, int magma,
-                                  const byte * in, byte * out, size_t blocks,
+                                  const byte * in, byte * out, size_t len,
                                   const unsigned long long *ctr, byte * last)
 {
-    gost89_avx512_sets(ks, schedule, magma, in, out, blocks, 4, ctr, last);
+    gost89_avx512_sets(ks, schedule, magma, in, out, len, 4, ctr, last);
+}
+
+GOST89_AVX512_TARGET
+static void gost89_avx512_crypt48(const gost89_avx512_ks * ks,
+                                  const int *schedule, int magma,
+                                  const byte * in, byte * out, size_t len,
+                                  const unsigned long long *ctr, byte * last)
+{
+    gost89_avx512_sets(ks, schedule, magma, in, out, len, 3, ctr, last);
 }
 
 GOST89_AVX512_TARGET
 static void gost89_avx512_crypt32(const gost89_avx512_ks * ks,
                                   const int *schedule, int magma,
-                                  const byte * in, byte * out, size_t blocks,
+                                  const byte * in, byte * out, size_t len,
                                   const unsigned long long *ctr, byte * last)
 {
-    gost89_avx512_sets(ks, schedule, magma, in, out, blocks, 2, ctr, last);
+    gost89_avx512_sets(ks, schedule, magma, in, out, len, 2, ctr, last);
 }
 
 GOST89_AVX512_TARGET
 static void gost89_avx512_crypt16(const gost89_avx512_ks * ks,
                                   const int *schedule, int magma,
-                                  const byte * in, byte * out, size_t blocks,
+                                  const byte * in, byte * out, size_t len,
                                   const unsigned long long *ctr, byte * last)
 {
-    gost89_avx512_sets(ks, schedule, magma, in, out, blocks, 1, ctr, last);
+    gost89_avx512_sets(ks, schedule, magma, in, out, len, 1, ctr, last);
 }
 
-/* Full groups of 64, then the rest as few groups of 16 as possible */
+/*
+ * len bytes: full groups of 64 blocks, then the rest as few groups of 16
+ * as possible, 1 to 4 (the last block may be partial)
+ */
 static void gost89_avx512_run(const gost89_avx512_ks * ks,
                               const int *schedule, int magma,
-                              const byte * in, byte * out, size_t blocks,
+                              const byte * in, byte * out, size_t len,
                               unsigned long long *ctr, byte * last)
 {
-    size_t n;
+    const size_t pass = GOST89_AVX512_PARALLEL_BLOCKS * 8;
+    size_t n, nb;
 
-    for (; blocks > 0; blocks -= n) {
-        n = blocks < GOST89_AVX512_PARALLEL_BLOCKS ? blocks
-            : GOST89_AVX512_PARALLEL_BLOCKS;
-        if (n > 32)
+    for (; len > 0; len -= n) {
+        n = len < pass ? len : pass;
+        nb = (n + 7) / 8;
+        if (nb > 48)
             gost89_avx512_crypt64(ks, schedule, magma, in, out, n, ctr,
-                                  n == blocks ? last : NULL);
-        else if (n > 16)
+                                  n == len ? last : NULL);
+        else if (nb > 32)
+            gost89_avx512_crypt48(ks, schedule, magma, in, out, n, ctr,
+                                  n == len ? last : NULL);
+        else if (nb > 16)
             gost89_avx512_crypt32(ks, schedule, magma, in, out, n, ctr,
-                                  n == blocks ? last : NULL);
+                                  n == len ? last : NULL);
         else
             gost89_avx512_crypt16(ks, schedule, magma, in, out, n, ctr,
-                                  n == blocks ? last : NULL);
+                                  n == len ? last : NULL);
         if (ctr != NULL)
-            *ctr += n;
-        in += n * 8;
-        out += n * 8;
+            *ctr += nb;
+        in += n;
+        out += n;
     }
 }
 
@@ -250,8 +276,8 @@ GOST89_AVX512_TARGET GOST_SIMD_WIPE void gost89_avx512_crypt(const gost89_avx512
                          byte * out, size_t blocks, int decrypt, int magma)
 {
     gost89_avx512_run(ks, decrypt ? gost89_avx512_dec_schedule
-                      : gost89_avx512_enc_schedule, magma, in, out, blocks,
-                      NULL, NULL);
+                      : gost89_avx512_enc_schedule, magma, in, out,
+                      blocks * 8, NULL, NULL);
 }
 
 /*
@@ -302,7 +328,7 @@ GOST89_AVX512_TARGET GOST_SIMD_WIPE void gost89_avx512_enc4(const gost_ctx * c, 
 }
 
 GOST89_AVX512_TARGET GOST_SIMD_WIPE void gost89_avx512_ctr(const gost89_avx512_ks * ks, byte * iv,
-                       const byte * in, byte * out, size_t blocks,
+                       const byte * in, byte * out, size_t len,
                        byte * last)
 {
     unsigned long long ctr = 0;
@@ -310,7 +336,7 @@ GOST89_AVX512_TARGET GOST_SIMD_WIPE void gost89_avx512_ctr(const gost89_avx512_k
 
     for (i = 0; i < 8; i++)
         ctr = ctr << 8 | iv[i];
-    gost89_avx512_run(ks, gost89_avx512_enc_schedule, 1, in, out, blocks,
+    gost89_avx512_run(ks, gost89_avx512_enc_schedule, 1, in, out, len,
                       &ctr, last);
     for (i = 7; i >= 0; i--, ctr >>= 8)
         iv[i] = (byte)ctr;

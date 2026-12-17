@@ -42,6 +42,12 @@ typedef struct grasshopper_hw_st {
                           uint8_t* target);
     void (*decrypt_block)(grasshopper_round_keys_t* subkeys, const uint8_t* source,
                           uint8_t* target);
+    // CTR for len bytes, the last block may be partial: as ctr_blocks for
+    // (len + 15) / 16 blocks, the keystream of the last (partial) block is
+    // stored to last if it is not NULL, so the partial block is processed
+    // with the others instead of by encrypt_block; NULL if not available
+    void (*ctr_bytes)(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
+                      const uint8_t* source, uint8_t* target, size_t len, uint8_t* last);
 } GRASSHOPPER_HW;
 
 // The code for this CPU, NULL if there is none (the generic code only)

@@ -89,34 +89,6 @@ static void gost89_avx2_wipe(void *p, size_t len)
     gost89_avx2_memset(p, 0, len);
 }
 
-/* Build tables from preprocessed S-boxes and key of gost_ctx */
-static void gost89_avx2_setup(gost_ctx * c, gost89_avx2_ks * ks)
-{
-    const u4 *t[4];
-    int i, p;
-
-    t[0] = c->k21;
-    t[1] = c->k43;
-    t[2] = c->k65;
-    t[3] = c->k87;
-    for (p = 0; p < 4; p++) {
-        for (i = 0; i < 16; i++) {
-            byte l = (byte)(t[p][i] >> (8 * p)) & 0x0f;
-            byte h = (byte)(t[p][i << 4] >> (8 * p)) & 0xf0;
-
-            ks->lo[p][i] = (byte)(l << 3);
-            ks->hi[p][i] = (byte)(h << 3);
-            ks->hi2[p][i] = (byte)(h >> 5);
-        }
-    }
-    for (i = 0; i < 8; i++) {
-        word32 k = c->key[i] + c->mask[i];
-
-        for (p = 0; p < 4; p++)
-            ks->k[i][p] = (byte)(k >> (8 * p));
-    }
-}
-
 /*-
  * Unaligned loads and stores. Casting byte pointers to __m256i * is
  * formally undefined behaviour for misaligned addresses (C11 6.3.2.3), so
@@ -160,6 +132,37 @@ static GOST89_AVX2_INLINE void gost89_avx2_store(byte * p, __m256i v)
 # endif
 }
 
+/*
+ * Build tables from the 4-bit S-box tables (s_lo, s_hi, prepared by
+ * gost_init()) and the key of gost_ctx, with vector shifts: per byte,
+ * lo = s_lo << 3, hi = s_hi << 3, hi2 = s_hi >> 5 (the layouts are the
+ * same, 16 bytes per byte position)
+ */
+GOST89_AVX2_TARGET
+static void gost89_avx2_setup(gost_ctx * c, gost89_avx2_ks * ks)
+{
+    const __m256i f8 = _mm256_set1_epi8((char)0xf8);
+    const __m256i x07 = _mm256_set1_epi8(7);
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        __m256i l = gost89_avx2_load(c->s_lo + 32 * i);
+        __m256i h = gost89_avx2_load(c->s_hi + 32 * i);
+
+        gost89_avx2_store(ks->lo[2 * i], _mm256_and_si256(_mm256_slli_epi16(l, 3), f8));
+        gost89_avx2_store(ks->hi[2 * i], _mm256_and_si256(_mm256_slli_epi16(h, 3), f8));
+        gost89_avx2_store(ks->hi2[2 * i], _mm256_and_si256(_mm256_srli_epi16(h, 5), x07));
+    }
+    for (i = 0; i < 8; i++) {
+        word32 k = c->key[i] + c->mask[i];
+
+        ks->k[i][0] = (byte)k;
+        ks->k[i][1] = (byte)(k >> 8);
+        ks->k[i][2] = (byte)(k >> 16);
+        ks->k[i][3] = (byte)(k >> 24);
+    }
+}
+
 GOST89_AVX2_TARGET
 static GOST89_AVX2_INLINE __m256i gost89_avx2_table(const byte * t)
 {
@@ -193,12 +196,27 @@ static void gost89_avx2_round_keys(const gost89_avx2_ks * ks,
         tbl->hi2[i] = gost89_avx2_table(ks->hi2[i]);
     }
 
-    for (i = 0; i < 8; i++) {
-        for (j = 0; j < 4; j++)
-            rk[i].k[j] = _mm256_set1_epi8((char)ks->k[i][j]);
-        for (j = 0; j < 3; j++) {
-            rk[i].gen[j] = _mm256_set1_epi8((char)((255 - ks->k[i][j]) ^ 0x80));
-            rk[i].prop[j] = _mm256_set1_epi8((char)(255 - ks->k[i][j]));
+    /*
+     * Key bytes are broadcast by shuffles of the 32 loaded bytes, as in
+     * the 16-block kernel: (255 - k) ^ 0x80 is k ^ 0x7f, 255 - k is k ^ 0xff
+     */
+    {
+        const __m256i kb = gost89_avx2_load(ks->k[0]);
+        const __m256i x7f = _mm256_set1_epi8(0x7f);
+        const __m256i ff = _mm256_set1_epi8(-1);
+
+        for (i = 0; i < 8; i++) {
+            __m256i d = _mm256_permutevar8x32_epi32(kb, _mm256_set1_epi32(i));
+
+            for (j = 0; j < 4; j++) {
+                __m256i k = _mm256_shuffle_epi8(d, _mm256_set1_epi8((char)j));
+
+                rk[i].k[j] = k;
+                if (j < 3) {
+                    rk[i].gen[j] = _mm256_xor_si256(k, x7f);
+                    rk[i].prop[j] = _mm256_xor_si256(k, ff);
+                }
+            }
         }
     }
 }
@@ -358,6 +376,100 @@ static const int gost89_avx2_dec_schedule[32] = {
 typedef void (*gost89_block_func) (gost_ctx * c, const byte * in,
                                    byte * out);
 
+/*
+ * Up to 8 blocks, not byte-sliced: a YMM register holds one 32-bit half
+ * (N1 or N2) of 8 blocks, as the AVX-512 code does, so the addition and
+ * the rotation are single instructions. The 4 byte positions of a word
+ * need different S-boxes: each position is looked up separately in the
+ * 4-bit tables of gost_init() (s_lo, s_hi), VPSHUFB zeroes the bytes of
+ * the other positions (bit 7 of their index is set by pm[p]). A round is
+ * about 11 cycles on its dependency chain, against about 22 of the
+ * byte-sliced kernels, which pay off from 9 blocks on.
+ */
+# define GOST89_AVX2_D8_BLOCKS 8
+
+# define GOST89_AVX2_D8_LOOKUP(t, x, p) \
+    _mm256_shuffle_epi8((t)[p], _mm256_or_si256((x), pm[p]))
+
+/* b ^= ROL11(S(a + k)) */
+# define GOST89_AVX2_D8_ROUND(a, b, k) \
+    do { \
+        __m256i s_ = _mm256_add_epi32(a, k); \
+        __m256i l_ = _mm256_and_si256(s_, m0f); \
+        __m256i h_ = _mm256_and_si256(_mm256_srli_epi16(s_, 4), m0f); \
+        __m256i y_ = _mm256_or_si256( \
+            _mm256_or_si256( \
+                _mm256_or_si256(GOST89_AVX2_D8_LOOKUP(tl, l_, 0), \
+                                GOST89_AVX2_D8_LOOKUP(tl, l_, 1)), \
+                _mm256_or_si256(GOST89_AVX2_D8_LOOKUP(tl, l_, 2), \
+                                GOST89_AVX2_D8_LOOKUP(tl, l_, 3))), \
+            _mm256_or_si256( \
+                _mm256_or_si256(GOST89_AVX2_D8_LOOKUP(th, h_, 0), \
+                                GOST89_AVX2_D8_LOOKUP(th, h_, 1)), \
+                _mm256_or_si256(GOST89_AVX2_D8_LOOKUP(th, h_, 2), \
+                                GOST89_AVX2_D8_LOOKUP(th, h_, 3)))); \
+        b = _mm256_xor_si256(b, _mm256_or_si256(_mm256_slli_epi32(y_, 11), \
+                                                _mm256_srli_epi32(y_, 21))); \
+    } while (0)
+
+/*
+ * ECB of 1 to 8 blocks; missing blocks are neither read nor written
+ * (VPMASKMOVQ). The round keys stay in kv[] on the stack, wiped after use.
+ */
+GOST89_AVX2_TARGET
+static void gost89_avx2_crypt8(const gost_ctx * c, const int *schedule,
+                               int magma, const byte * in, byte * out,
+                               size_t blocks)
+{
+    const __m256i m0f = _mm256_set1_epi8(0x0f);
+    const __m256i rev =
+        _mm256_setr_epi8(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8,
+                         7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
+    const __m256i nb = _mm256_set1_epi64x((long long)blocks);
+    /* lanes of blocks 0..3 and 4..7 which exist */
+    const __m256i m0 = _mm256_cmpgt_epi64(nb, _mm256_setr_epi64x(0, 1, 2, 3));
+    const __m256i m1 = _mm256_cmpgt_epi64(nb, _mm256_setr_epi64x(4, 5, 6, 7));
+    __m256i tl[4], th[4], pm[4], kv[8], z0, z1, a, b;
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        tl[i] = gost89_avx2_table(c->s_lo + 16 * i);
+        th[i] = gost89_avx2_table(c->s_hi + 16 * i);
+        /* 0x80 in the bytes of the other positions */
+        pm[i] = _mm256_set1_epi32((int)(0x80808080U & ~(0xffU << (8 * i))));
+    }
+    for (i = 0; i < 8; i++)
+        kv[i] = _mm256_set1_epi32((int)(c->key[i] + c->mask[i]));
+
+    z0 = _mm256_maskload_epi64((const long long *)in, m0);
+    z1 = _mm256_maskload_epi64((const long long *)(in + 32), m1);
+    if (magma) {
+        z0 = _mm256_shuffle_epi8(z0, rev);
+        z1 = _mm256_shuffle_epi8(z1, rev);
+    }
+    /* N1 (even words) and N2 (odd words) of blocks 0, 1, 4, 5 | 2, 3, 6, 7 */
+    a = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(z0),
+                                              _mm256_castsi256_ps(z1), 0x88));
+    b = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(z0),
+                                              _mm256_castsi256_ps(z1), 0xdd));
+
+    for (i = 0; i < 32; i += 2) {
+        GOST89_AVX2_D8_ROUND(a, b, kv[schedule[i]]);
+        GOST89_AVX2_D8_ROUND(b, a, kv[schedule[i + 1]]);
+    }
+
+    /* Output is N2, N1, in the order of the input */
+    z0 = _mm256_unpacklo_epi32(b, a);
+    z1 = _mm256_unpackhi_epi32(b, a);
+    if (magma) {
+        z0 = _mm256_shuffle_epi8(z0, rev);
+        z1 = _mm256_shuffle_epi8(z1, rev);
+    }
+    _mm256_maskstore_epi64((long long *)out, m0, z0);
+    _mm256_maskstore_epi64((long long *)(out + 32), m1, z1);
+    gost89_avx2_wipe(kv, sizeof(kv));
+}
+
 /* Expanded key schedule, prepared once per call */
 typedef struct {
 # ifdef GOST89_AVX512
@@ -366,6 +478,10 @@ typedef struct {
     gost89_avx512_ks ks512;
 # endif
     gost89_avx2_ks ks;
+    /* for the 8-block kernel, which uses c directly */
+    const gost_ctx *c;
+    /* inputs of up to 8 blocks: the 8-block kernel only */
+    int d8;
     /* the 16-block kernel is used instead of the 32-block one */
     int k128;
     gost89_avx2_rk rk[8];
@@ -384,8 +500,10 @@ size_t gost89_avx2_min_blocks(void)
 }
 
 /*
- * Prepare the state for blocks: inputs of up to 16 blocks are processed by
- * the 16-block kernel, longer ones by the 32-block one.
+ * Prepare the state for blocks: inputs of up to 8 blocks are processed by
+ * the 8-block kernel (nothing to prepare), up to 16 by the 16-block kernel,
+ * longer ones by the 32-block one (with the 8-block kernel for the rest of
+ * up to 8 blocks).
  */
 GOST89_AVX2_TARGET
 static void gost89_avx2_init(gost_ctx * c, gost89_avx2_state * st,
@@ -398,6 +516,11 @@ static void gost89_avx2_init(gost_ctx * c, gost89_avx2_state * st,
         return;
     }
 # endif
+    st->c = c;
+    st->d8 = blocks <= GOST89_AVX2_D8_BLOCKS;
+    st->k128 = 0;
+    if (st->d8)
+        return;
     gost89_avx2_setup(c, &st->ks);
     st->k128 = blocks <= GOST89_AVX2_K128_BLOCKS;
     if (st->k128)
@@ -415,6 +538,8 @@ static void gost89_avx2_done(gost89_avx2_state * st)
         return;
     }
 # endif
+    if (st->d8)
+        return;
     gost89_avx2_wipe(&st->ks, sizeof(st->ks));
     if (st->k128) {
         gost89_avx2_wipe(st->rk128, sizeof(st->rk128));
@@ -426,9 +551,11 @@ static void gost89_avx2_done(gost89_avx2_state * st)
 }
 
 /*
- * Process up to 64 blocks: one AVX-512 pass, passes of the 16-block kernel
- * (one: it is chosen for inputs of up to 16 blocks), or AVX2 passes of 32
- * blocks. Partial passes are padded in a local buffer.
+ * Process up to 64 blocks: one AVX-512 pass, passes of the 8-block or the
+ * 16-block kernel (one: they are chosen for inputs of up to 8 or 16
+ * blocks), or AVX2 passes of 32 blocks, the rest of up to 8 blocks by the
+ * 8-block kernel. Partial passes of 16 and 32 blocks are padded in a local
+ * buffer.
  */
 GOST89_AVX2_TARGET
 static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
@@ -446,6 +573,16 @@ static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
         return;
     }
 # endif
+    if (st->d8) {
+        for (; blocks > 0; blocks -= n) {
+            n = blocks < GOST89_AVX2_D8_BLOCKS ? blocks
+                : GOST89_AVX2_D8_BLOCKS;
+            gost89_avx2_crypt8(st->c, schedule, magma, in, out, n);
+            in += n * 8;
+            out += n * 8;
+        }
+        return;
+    }
     if (st->k128) {
         /*
          * One pass in practice (gost89_avx2_init() chooses this kernel for
@@ -475,6 +612,8 @@ static void gost89_avx2_group(const gost89_avx2_state * st, int decrypt,
             : GOST89_AVX2_PARALLEL_BLOCKS;
         if (n == GOST89_AVX2_PARALLEL_BLOCKS) {
             gost89_avx2_crypt32(&st->tbl, st->rk, schedule, magma, in, out);
+        } else if (n <= GOST89_AVX2_D8_BLOCKS) {
+            gost89_avx2_crypt8(st->c, schedule, magma, in, out, n);
         } else {
             memset(buf, 0, sizeof(buf));
             memcpy(buf, in, n * 8);
@@ -578,24 +717,28 @@ GOST89_AVX2_TARGET GOST_SIMD_WIPE void magma_dec_cbc_avx2(gost_ctx * c, byte * i
     gost89_avx2_dec_cbc(c, iv, in, out, blocks, 1);
 }
 
+/*
+ * CTR for len bytes, the last block may be partial: its keystream is
+ * generated with the others and only len bytes are read and written
+ */
 GOST89_AVX2_TARGET
 static void gost89_avx2_ctr(gost_ctx * c, byte * iv, const byte * in,
-                            byte * out, size_t blocks, byte * last)
+                            byte * out, size_t len, byte * last)
 {
     const __m256i bswap =
         _mm256_setr_epi8(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8,
                          7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
     gost89_avx2_state st;
     byte buf[GOST89_AVX2_CHUNK_BYTES];
-    size_t n, i;
+    size_t n, nb, i;
     int j;
     unsigned long long ctr = 0;
 
-    gost89_avx2_init(c, &st, blocks);
+    gost89_avx2_init(c, &st, (len + 7) / 8);
 # ifdef GOST89_AVX512
     if (st.avx512) {
         /* counters are generated in registers, no buffer is needed */
-        gost89_avx512_ctr(&st.ks512, iv, in, out, blocks, last);
+        gost89_avx512_ctr(&st.ks512, iv, in, out, len, last);
         gost89_avx2_done(&st);
         return;
     }
@@ -605,29 +748,29 @@ static void gost89_avx2_ctr(gost_ctx * c, byte * iv, const byte * in,
     for (j = 0; j < 8; j++)
         ctr = ctr << 8 | iv[j];
 
-    for (; blocks > 0; blocks -= n) {
-        n = blocks < GOST89_AVX2_CHUNK_BLOCKS ? blocks
-            : GOST89_AVX2_CHUNK_BLOCKS;
+    for (; len > 0; len -= n) {
+        n = len < GOST89_AVX2_CHUNK_BYTES ? len : GOST89_AVX2_CHUNK_BYTES;
+        nb = (n + 7) / 8;
         /* 4 counter blocks per register, bytes swapped to big-endian */
-        for (i = 0; i < n; i += 4) {
+        for (i = 0; i < nb; i += 4) {
             __m256i v = _mm256_add_epi64(_mm256_set1_epi64x((long long)ctr),
                                          _mm256_setr_epi64x(i, i + 1, i + 2,
                                                             i + 3));
 
             gost89_avx2_store(buf + 8 * i, _mm256_shuffle_epi8(v, bswap));
         }
-        ctr += n;
-        gost89_avx2_group(&st, 0, 1, buf, buf, n);
-        for (i = 0; i + 32 <= n * 8; i += 32) {
+        ctr += nb;
+        gost89_avx2_group(&st, 0, 1, buf, buf, nb);
+        for (i = 0; i + 32 <= n; i += 32) {
             gost89_avx2_store(out + i, _mm256_xor_si256(gost89_avx2_load(in + i),
                                                         gost89_avx2_load(buf + i)));
         }
-        for (; i < n * 8; i++)
+        for (; i < n; i++)
             out[i] = in[i] ^ buf[i];
-        if (last != NULL && n == blocks)
-            memcpy(last, buf + (n - 1) * 8, 8);
-        in += n * 8;
-        out += n * 8;
+        if (last != NULL && n == len)
+            memcpy(last, buf + (nb - 1) * 8, 8);
+        in += n;
+        out += n;
     }
     for (j = 7; j >= 0; j--, ctr >>= 8)
         iv[j] = (byte)ctr;
@@ -723,29 +866,46 @@ GOST89_AVX2_TARGET GOST_SIMD_WIPE void gost89_avx2_xor(byte * out, const byte * 
         out[i] = in[i] ^ gamma[i];
 }
 
+/* CTR of fewer blocks than a pass is worth: the table code */
+static void gost89_avx2_ctr_short(gost_ctx * c, byte * iv, const byte * in,
+                                  byte * out, size_t len, byte * last)
+{
+    byte buf[8];
+    size_t i, n;
+    int j;
+
+    for (; len > 0; len -= n, in += n, out += n) {
+        n = len < 8 ? len : 8;
+        magmacrypt(c, iv, buf);
+        for (i = 0; i < n; i++)
+            out[i] = in[i] ^ buf[i];
+        for (j = 7; j >= 0; j--) {
+            if (++iv[j] != 0)
+                break;
+        }
+        if (last != NULL && n == len)
+            memcpy(last, buf, 8);
+    }
+    gost89_avx2_wipe(buf, sizeof(buf));
+}
+
 GOST89_AVX2_TARGET GOST_SIMD_WIPE void magma_ctr_avx2(gost_ctx * c, byte * iv, const byte * in, byte * out,
                     size_t blocks, byte * last)
 {
-    size_t i;
-    int j;
+    if (blocks < gost89_avx2_min_blocks())
+        gost89_avx2_ctr_short(c, iv, in, out, blocks * 8, last);
+    else
+        gost89_avx2_ctr(c, iv, in, out, blocks * 8, last);
+}
 
-    if (blocks < gost89_avx2_min_blocks()) {
-        for (i = 0; i < blocks; i++) {
-            byte buf[8];
-
-            magmacrypt(c, iv, buf);
-            for (j = 0; j < 8; j++)
-                out[8 * i + j] = in[8 * i + j] ^ buf[j];
-            for (j = 7; j >= 0; j--) {
-                if (++iv[j] != 0)
-                    break;
-            }
-            if (last != NULL)
-                memcpy(last, buf, 8);
-        }
-        return;
-    }
-    gost89_avx2_ctr(c, iv, in, out, blocks, last);
+GOST89_AVX2_TARGET GOST_SIMD_WIPE void magma_ctr_bytes_avx2(gost_ctx * c, byte * iv,
+                          const byte * in, byte * out, size_t len,
+                          byte * last)
+{
+    if ((len + 7) / 8 < gost89_avx2_min_blocks())
+        gost89_avx2_ctr_short(c, iv, in, out, len, last);
+    else
+        gost89_avx2_ctr(c, iv, in, out, len, last);
 }
 
 #endif                          /* GOST89_AVX2 */

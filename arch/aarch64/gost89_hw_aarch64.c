@@ -15,7 +15,7 @@
         name, GOST89_NEON_MIN_BLOCKS, gost_enc_neon, gost_dec_neon,     \
         magma_enc_neon, magma_dec_neon, gost_dec_cbc_neon,              \
         magma_dec_cbc_neon, magma_ctr_neon, gost89_neon_xor,            \
-        NULL                                                            \
+        NULL, NULL                                                      \
     }
 
 static const GOST89_HW gost89_hw_neon = GOST89_HW_AARCH64("neon");

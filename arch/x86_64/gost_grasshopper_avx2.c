@@ -478,21 +478,96 @@ GRASSHOPPER_AVX2_TARGET GOST_SIMD_WIPE void grasshopper_cbc_decrypt_blocks_avx2(
     }
 }
 
-static GRASSHOPPER_INLINE void grasshopper_avx2_inc128(grasshopper_w128_t* counter) {
-    int i;
+// big-endian bytes of a 64-bit value
+static GRASSHOPPER_INLINE uint64_t grasshopper_avx2_bswap64(uint64_t x) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _byteswap_uint64(x);
+#else
+    return __builtin_bswap64(x);
+#endif
+}
 
-    for (i = GRASSHOPPER_BLOCK_SIZE - 1; i >= 0; i--) {
-        if (++counter->b[i] != 0) {
-            break;
-        }
+/*
+ * CTR for len bytes, the last block may be partial. The counters of a
+ * group of up to 32 blocks are written to a buffer (64-bit halves, bytes
+ * swapped) and encrypted there by one pass, also a partial group, if it
+ * has at least min blocks; a shorter rest block by block (the table code).
+ * The keystream of the last block is stored to last if it is not NULL.
+ */
+GRASSHOPPER_AVX2_TARGET
+static void grasshopper_avx2_ctr_len(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
+                                     const uint8_t* source, uint8_t* target, size_t len, uint8_t* last) {
+    const size_t pass = GRASSHOPPER_AVX2_PARALLEL_BLOCKS * GRASSHOPPER_BLOCK_SIZE;
+    uint8_t buffer[GRASSHOPPER_AVX2_PARALLEL_BLOCKS * GRASSHOPPER_BLOCK_SIZE];
+    grasshopper_avx2_func_t func = grasshopper_avx2_encrypt32;
+    grasshopper_w128_t in, out, scratch;
+    uint64_t hi = 0, lo = 0;
+    size_t min = grasshopper_avx2_min_blocks(), n, nb, i;
+
+#if defined(GRASSHOPPER_AVX2_GFNI)
+    if (grasshopper_avx2_gfni_supported()) {
+        func = grasshopper_avx2_encrypt32_gfni;
     }
+#endif
+    for (i = 0; i < 8; i++) {
+        hi = hi << 8 | counter->b[i];
+        lo = lo << 8 | counter->b[i + 8];
+    }
+    for (; len > 0; len -= n) {
+        n = len < pass ? len : pass;
+        nb = (n + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE;
+        for (i = 0; i < nb; i++) {
+            uint64_t h = grasshopper_avx2_bswap64(hi), l = grasshopper_avx2_bswap64(lo);
+
+            memcpy(buffer + i * GRASSHOPPER_BLOCK_SIZE, &h, 8);
+            memcpy(buffer + i * GRASSHOPPER_BLOCK_SIZE + 8, &l, 8);
+            lo++;
+            hi += lo == 0;
+        }
+        if (nb >= min) {
+            // a partial group: the rest of the pass is zeros
+            if (nb < GRASSHOPPER_AVX2_PARALLEL_BLOCKS) {
+                memset(buffer + nb * GRASSHOPPER_BLOCK_SIZE, 0, pass - nb * GRASSHOPPER_BLOCK_SIZE);
+            }
+            func(subkeys, buffer, buffer);
+        } else {
+            for (i = 0; i < nb; i++) {
+                memcpy(&in, buffer + i * GRASSHOPPER_BLOCK_SIZE, GRASSHOPPER_BLOCK_SIZE);
+                grasshopper_encrypt_block(subkeys, &in, &out, &scratch);
+                memcpy(buffer + i * GRASSHOPPER_BLOCK_SIZE, &out, GRASSHOPPER_BLOCK_SIZE);
+            }
+        }
+        for (i = 0; i + 32 <= n; i += 32) {
+            __m256i a, b;
+
+            memcpy(&a, source + i, 32);
+            memcpy(&b, buffer + i, 32);
+            a = _mm256_xor_si256(a, b);
+            memcpy(target + i, &a, 32);
+        }
+        for (; i < n; i++) {
+            target[i] = source[i] ^ buffer[i];
+        }
+        if (last != NULL && n == len) {
+            memcpy(last, buffer + (nb - 1) * GRASSHOPPER_BLOCK_SIZE, GRASSHOPPER_BLOCK_SIZE);
+        }
+        source += n;
+        target += n;
+    }
+    for (i = 8; i-- > 0;) {
+        counter->b[i] = (uint8_t) hi;
+        counter->b[i + 8] = (uint8_t) lo;
+        hi >>= 8;
+        lo >>= 8;
+    }
+    grasshopper_avx2_wipe(buffer, sizeof(buffer));
+    grasshopper_avx2_wipe(&in, sizeof(in));
+    grasshopper_avx2_wipe(&out, sizeof(out));
+    grasshopper_avx2_wipe(&scratch, sizeof(scratch));
 }
 
 GRASSHOPPER_AVX2_TARGET GOST_SIMD_WIPE void grasshopper_ctr_blocks_avx2(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* counter,
                                  const uint8_t* source, uint8_t* target, size_t blocks) {
-    uint8_t buffer[GRASSHOPPER_AVX2_CHUNK_BLOCKS * GRASSHOPPER_BLOCK_SIZE];
-    size_t n, i;
-
 #if defined(GRASSHOPPER_AVX512)
     // counters are generated in registers, no buffer is needed
     if (grasshopper_avx512_supported()) {
@@ -500,22 +575,19 @@ GRASSHOPPER_AVX2_TARGET GOST_SIMD_WIPE void grasshopper_ctr_blocks_avx2(grasshop
         return;
     }
 #endif
+    grasshopper_avx2_ctr_len(subkeys, counter, source, target, blocks * GRASSHOPPER_BLOCK_SIZE, NULL);
+}
 
-    while (blocks > 0) {
-        n = blocks < GRASSHOPPER_AVX2_CHUNK_BLOCKS ? blocks : GRASSHOPPER_AVX2_CHUNK_BLOCKS;
-        for (i = 0; i < n; i++) {
-            memcpy(buffer + i * GRASSHOPPER_BLOCK_SIZE, counter->b, GRASSHOPPER_BLOCK_SIZE);
-            grasshopper_avx2_inc128(counter);
-        }
-        grasshopper_encrypt_blocks_avx2(subkeys, buffer, buffer, n);
-        for (i = 0; i < n * GRASSHOPPER_BLOCK_SIZE; i++) {
-            target[i] = source[i] ^ buffer[i];
-        }
-        source += n * GRASSHOPPER_BLOCK_SIZE;
-        target += n * GRASSHOPPER_BLOCK_SIZE;
-        blocks -= n;
+GRASSHOPPER_AVX2_TARGET GOST_SIMD_WIPE void grasshopper_ctr_bytes_avx2(grasshopper_round_keys_t* subkeys,
+                                grasshopper_w128_t* counter, const uint8_t* source,
+                                uint8_t* target, size_t len, uint8_t* last) {
+#if defined(GRASSHOPPER_AVX512)
+    if (grasshopper_avx512_supported()) {
+        grasshopper_ctr_bytes_avx512(subkeys, counter, source, target, len, last);
+        return;
     }
-    grasshopper_avx2_wipe(buffer, sizeof(buffer));
+#endif
+    grasshopper_avx2_ctr_len(subkeys, counter, source, target, len, last);
 }
 
 #endif /* GRASSHOPPER_AVX2 */

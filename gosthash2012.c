@@ -215,6 +215,32 @@ static GOST_SIMD_WIPE void g2(union uint512_u *h0, const union uint512_u * RESTR
     g_tables(h1, N1, m1);
 }
 
+/* g() of four independent states */
+static GOST_SIMD_WIPE void g4(union uint512_u *const h[4],
+               const union uint512_u *const N[4],
+               const union uint512_u *const m[4])
+{
+    const GOSTHASH2012_HW *hw = gosthash2012_hw();
+    int i;
+
+    if (hw != NULL && hw->g4 != NULL) {
+        hw->g4(h, N, m);
+        return;
+    }
+    for (i = 0; i < 4; i += 2)
+        g2(h[i], N[i], m[i], h[i + 1], N[i + 1], m[i + 1]);
+}
+
+int gost2012_hash_ways(void)
+{
+    const GOSTHASH2012_HW *hw = gosthash2012_hw();
+
+    /* the table code computes the compressions one after another */
+    if (hw == NULL)
+        return 1;
+    return hw->g4 != NULL ? 4 : 2;
+}
+
 static INLINE void stage2(gost2012_hash_ctx * CTX, const union uint512_u *data)
 {
     g(&(CTX->h), &(CTX->N), data);
@@ -395,4 +421,120 @@ void gost2012_finish_hash2(gost2012_hash_ctx * c0, unsigned char *digest0,
         memcpy(digest1, &(c1->h.QWORD[4]), 32);
     else
         memcpy(digest1, &(c1->h.QWORD[0]), 64);
+}
+
+/* stage2() of four contexts */
+static void stage2_4(gost2012_hash_ctx *const c[4])
+{
+    union uint512_u *h[4];
+    const union uint512_u *N[4], *m[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        h[i] = &(c[i]->h);
+        N[i] = &(c[i]->N);
+        m[i] = &(c[i]->buffer);
+    }
+    g4(h, N, m);
+    for (i = 0; i < 4; i++) {
+        add512(&(c[i]->N), &buffer512);
+        add512(&(c[i]->Sigma), &(c[i]->buffer));
+    }
+}
+
+/* stage3() of four contexts with the same bufsize */
+static void stage3_4(gost2012_hash_ctx *const c[4])
+{
+    union uint512_u *h[4];
+    const union uint512_u *N[4], *m[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        pad(c[i]);
+        h[i] = &(c[i]->h);
+        N[i] = &(c[i]->N);
+        m[i] = &(c[i]->buffer);
+    }
+    g4(h, N, m);
+    for (i = 0; i < 4; i++) {
+        add512(&(c[i]->Sigma), &c[i]->buffer);
+        memset(&(c[i]->buffer.B[0]), 0, sizeof(uint512_u));
+#ifndef __GOST3411_BIG_ENDIAN__
+        c[i]->buffer.QWORD[0] = c[i]->bufsize << 3;
+#else
+        c[i]->buffer.QWORD[0] = BSWAP64(c[i]->bufsize << 3);
+#endif
+        add512(&(c[i]->N), &(c[i]->buffer));
+        N[i] = &buffer0;
+        m[i] = &(c[i]->N);
+    }
+    g4(h, N, m);
+    for (i = 0; i < 4; i++)
+        m[i] = &(c[i]->Sigma);
+    g4(h, N, m);
+}
+
+/*
+ * Four messages of the same length at once, all contexts must have
+ * buffered the same number of bytes
+ */
+void gost2012_hash_block4(gost2012_hash_ctx *const c[4],
+                          const unsigned char *const d[4], size_t len)
+{
+    size_t bufsize = c[0]->bufsize, off = 0;
+    int i;
+
+    for (i = 1; i < 4; i++) {
+        if (c[i]->bufsize != bufsize) {
+            for (i = 0; i < 4; i++)
+                gost2012_hash_block(c[i], d[i], len);
+            return;
+        }
+    }
+
+    while (len) {
+        size_t chunksize = 64 - bufsize;
+
+        if (chunksize > len)
+            chunksize = len;
+
+        for (i = 0; i < 4; i++)
+            memcpy(&c[i]->buffer.B[bufsize], d[i] + off, chunksize);
+
+        bufsize += chunksize;
+        len -= chunksize;
+        off += chunksize;
+
+        if (bufsize == 64) {
+            stage2_4(c);
+            bufsize = 0;
+        }
+    }
+    for (i = 0; i < 4; i++)
+        c[i]->bufsize = bufsize;
+}
+
+/* gost2012_finish_hash() of four contexts */
+void gost2012_finish_hash4(gost2012_hash_ctx *const c[4],
+                           unsigned char *const digest[4])
+{
+    int i;
+
+    for (i = 1; i < 4; i++) {
+        if (c[i]->bufsize != c[0]->bufsize) {
+            for (i = 0; i < 4; i++)
+                gost2012_finish_hash(c[i], digest[i]);
+            return;
+        }
+    }
+
+    stage3_4(c);
+
+    for (i = 0; i < 4; i++) {
+        c[i]->bufsize = 0;
+        if (c[i]->digest_size == 256)
+            memcpy(digest[i], &(c[i]->h.QWORD[4]), 32);
+        else
+            memcpy(digest[i], &(c[i]->h.QWORD[0]), 64);
+    }
 }

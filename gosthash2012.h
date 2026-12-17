@@ -86,3 +86,14 @@ GOST_INTERNAL void gost2012_hash_block2(gost2012_hash_ctx * c0, const unsigned c
                           size_t len);
 GOST_INTERNAL void gost2012_finish_hash2(gost2012_hash_ctx * c0, unsigned char *digest0,
                            gost2012_hash_ctx * c1, unsigned char *digest1);
+/* Four messages of the same length at once */
+GOST_INTERNAL void gost2012_hash_block4(gost2012_hash_ctx *const c[4],
+                                        const unsigned char *const d[4],
+                                        size_t len);
+GOST_INTERNAL void gost2012_finish_hash4(gost2012_hash_ctx *const c[4],
+                                         unsigned char *const digest[4]);
+/*
+ * How many messages are hashed at once in less time than one after another
+ * (1, 2 or 4): the gain of gost2012_hash_block2() and gost2012_hash_block4()
+ */
+GOST_INTERNAL int gost2012_hash_ways(void);
