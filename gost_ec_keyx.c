@@ -357,7 +357,10 @@ static int pkey_GOST_ECcp_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
             goto err;
         }
         gost_init(&cctx, param->sblock);
-        keyWrapCryptoPro(&cctx, shared_key, ukm, key, crypted_key);
+        if (!keyWrapCryptoPro(&cctx, shared_key, ukm, key, crypted_key)) {
+            GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT, GOST_R_RNG_ERROR);
+            goto err;
+        }
     }
     gkt = GOST_KEY_TRANSPORT_new();
     if (!gkt) {

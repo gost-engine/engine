@@ -83,12 +83,17 @@ void gostdecrypt(gost_ctx * c, const byte * in, byte * out);
 void magmacrypt(gost_ctx * c, const byte * in, byte * out);
 /* Decrypt one  block */
 void magmadecrypt(gost_ctx * c, const byte * in, byte * out);
-/* Set key into context */
-void gost_key(gost_ctx * c, const byte * k);
+/*
+ * Set key into context. Returns 0 if there are no random bytes for a new key
+ * mask: the key is set and gives right results, but with the previous mask
+ * (no mask in a new context). It is an error for a key of the user; inside of
+ * a message, where the previous mask is random, the change of the key goes on.
+ */
+int gost_key(gost_ctx * c, const byte * k);
 /* Set key into context without key mask */
 void gost_key_nomask(gost_ctx * c, const byte * k);
-/* Set key into context */
-void magma_key(gost_ctx * c, const byte * k);
+/* Set key into context, returns 0 as gost_key() does */
+int magma_key(gost_ctx * c, const byte * k);
 /* 1 if k is the current key of c, constant time */
 GOST_INTERNAL int magma_key_equal(const gost_ctx * c, const byte * k);
 /* Set master 256-bit key to be used in TLSTREE calculation into context */

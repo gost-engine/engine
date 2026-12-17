@@ -378,8 +378,10 @@ static int gost_cipher_init_param(GOST_cipher_ctx *ctx,
             return 0;
         GOST_cipher_ctx_set_app_data(ctx, GOST_cipher_ctx_get_cipher_data(ctx));
     }
-    if (key)
-        gost_key(&(c->cctx), key);
+    if (key && !gost_key(&(c->cctx), key)) {
+        GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
+        return 0;
+    }
     if (iv) {
         memcpy((unsigned char *)GOST_cipher_ctx_original_iv(ctx), iv,
                GOST_cipher_ctx_iv_length(ctx));
@@ -398,8 +400,10 @@ static int gost_cipher_init_cnt(GOST_cipher_ctx *ctx,
     gost_init(&(c->cctx), block);
     c->key_meshing = 1;
     c->count = 0;
-    if (key)
-        gost_key(&(c->cctx), key);
+    if (key && !gost_key(&(c->cctx), key)) {
+        GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
+        return 0;
+    }
     if (iv) {
         memcpy((unsigned char *)GOST_cipher_ctx_original_iv(ctx), iv,
                GOST_cipher_ctx_iv_length(ctx));
@@ -463,7 +467,10 @@ static int magma_cipher_init(GOST_cipher_ctx *ctx, const unsigned char *key,
     }
 
     if (key) {
-        magma_key(&(c->cctx), key);
+        if (!magma_key(&(c->cctx), key)) {
+            GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
+            return 0;
+        }
         magma_master_key(&(c->cctx), key);
     }
     if (iv) {
@@ -527,7 +534,11 @@ static int magma_cipher_init_ctr_acpkm_omac(GOST_cipher_ctx *ctx, const unsigned
         return 0;
 
     gost_init(&c->omac_cctx, &Gost28147_TC26ParamSetZ);
-    magma_key(&c->omac_cctx, keys + 32);
+    if (!magma_key(&c->omac_cctx, keys + 32)) {
+        GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
+        OPENSSL_cleanse(keys, sizeof(keys));
+        return 0;
+    }
     gost2015_omac_init(&c->omac, MAGMA_MAC_MAX_SIZE, magma_omac_block,
                        &c->omac_cctx);
 
@@ -584,7 +595,10 @@ static int gost_magma_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char 
         bl = GOST_cipher_ctx_iv_length(ctx);
         if (!gost_cipher_set_param(&mctx->ks.g_ks, NID_id_tc26_gost_28147_param_Z))
             return 0;
-        magma_key(&(mctx->ks.g_ks.cctx), key);
+        if (!magma_key(&(mctx->ks.g_ks.cctx), key)) {
+            GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
+            return 0;
+        }
         magma_master_key(&(mctx->ks.g_ks.cctx), key);
         gost_tlstree_cache_clear(&mctx->tlstree);
         gost_mgm128_init(&mctx->mgm, &mctx->ks,
@@ -1847,12 +1861,18 @@ static int gost_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
                     }
                     gost_init(&(gost_imit_ctx->cctx), param->sblock);
                 }
-                gost_key(&(gost_imit_ctx->cctx), key->key);
+                if (!gost_key(&(gost_imit_ctx->cctx), key->key)) {
+                    GOSTerr(GOST_F_GOST_IMIT_CTRL, GOST_R_RNG_ERROR);
+                    return 0;
+                }
                 gost_imit_ctx->key_set = 1;
 
                 return 1;
             } else if (arg == 32) {
-                gost_key(&(gost_imit_ctx->cctx), ptr);
+                if (!gost_key(&(gost_imit_ctx->cctx), ptr)) {
+                    GOSTerr(GOST_F_GOST_IMIT_CTRL, GOST_R_RNG_ERROR);
+                    return 0;
+                }
                 gost_imit_ctx->key_set = 1;
                 return 1;
             }

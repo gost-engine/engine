@@ -34,10 +34,10 @@
  * outputKey - 32byte buffer to store diversified key
  *
  */
-void keyDiversifyCryptoPro(gost_ctx * ctx, const unsigned char *inputKey,
+int keyDiversifyCryptoPro(gost_ctx * ctx, const unsigned char *inputKey,
                            const unsigned char *ukm, unsigned char *outputKey)
 {
-    int i;
+    int i, ret = 1;
     memcpy(outputKey, inputKey, 32);
     for (i = 0; i < 8; i++) {
         u4 s1 = 0;
@@ -64,9 +64,11 @@ void keyDiversifyCryptoPro(gost_ctx * ctx, const unsigned char *inputKey,
         S[5] = (unsigned char)((s2 >> 8) & 0xff);
         S[6] = (unsigned char)((s2 >> 16) & 0xff);
         S[7] = (unsigned char)((s2 >> 24) & 0xff);
-        gost_key(ctx, outputKey);
+        if (!gost_key(ctx, outputKey))
+            ret = 0;
         gost_enc_cfb(ctx, S, outputKey, outputKey, 4);
     }
+    return ret;
 }
 
 /*-
@@ -84,8 +86,12 @@ int keyWrapCryptoPro(gost_ctx * ctx, const unsigned char *keyExchangeKey,
                      unsigned char *wrappedKey)
 {
     unsigned char kek_ukm[32];
-    keyDiversifyCryptoPro(ctx, keyExchangeKey, ukm, kek_ukm);
-    gost_key(ctx, kek_ukm);
+
+    if (!keyDiversifyCryptoPro(ctx, keyExchangeKey, ukm, kek_ukm)
+        || !gost_key(ctx, kek_ukm)) {
+        keywrap_cleanse(kek_ukm, sizeof(kek_ukm));
+        return 0;
+    }
     memcpy(wrappedKey, ukm, 8);
     gost_enc(ctx, sessionKey, wrappedKey + 8, 4);
     gost_mac_iv(ctx, 32, ukm, sessionKey, 32, wrappedKey + 40);
@@ -101,8 +107,9 @@ int keyWrapCryptoPro(gost_ctx * ctx, const unsigned char *keyExchangeKey,
  * 32 byte  encrypted key and 4 byte MAC
  *
  * sessionKEy - 32byte buffer to store sessionKey in
- * Returns 1 if key is decrypted successfully, and 0 if MAC doesn't match;
- * in the latter case sessionKey is wiped, unless built with GOST_NO_OPENSSL
+ * Returns 1 if key is decrypted successfully, and 0 if MAC doesn't match:
+ * then sessionKey is wiped, unless built with GOST_NO_OPENSSL. Returns 0 also
+ * without random bytes for the key masks, sessionKey is not written then
  */
 
 int keyUnwrapCryptoPro(gost_ctx * ctx, const unsigned char *keyExchangeKey,
@@ -112,10 +119,13 @@ int keyUnwrapCryptoPro(gost_ctx * ctx, const unsigned char *keyExchangeKey,
     unsigned char kek_ukm[32], cek_mac[4];
     int ret = 1;
 
-    keyDiversifyCryptoPro(ctx, keyExchangeKey, wrappedKey
-                          /* First 8 bytes of wrapped Key is ukm */
-                          , kek_ukm);
-    gost_key(ctx, kek_ukm);
+    if (!keyDiversifyCryptoPro(ctx, keyExchangeKey, wrappedKey
+                               /* First 8 bytes of wrapped Key is ukm */
+                               , kek_ukm)
+        || !gost_key(ctx, kek_ukm)) {
+        keywrap_cleanse(kek_ukm, sizeof(kek_ukm));
+        return 0;
+    }
     gost_dec(ctx, wrappedKey + 8, sessionKey, 4);
     gost_mac_iv(ctx, 32, wrappedKey, sessionKey, 32, cek_mac);
     if (keywrap_memcmp(cek_mac, wrappedKey + 40, sizeof(cek_mac)) != 0) {
