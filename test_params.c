@@ -15,6 +15,7 @@
 #include "e_gost_err.h"
 #include "gost_lcl.h"
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <openssl/rand.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
@@ -48,6 +49,9 @@
 		 printf(cRED "  Test FAILED" cNORM "\n"); \
 	     else \
 		 printf(cGREEN "  Test passed" cNORM "\n");}
+
+/* The test runs with the engine or with the provider */
+static int provider;
 
 struct test_param {
     unsigned int param;		/* NID of EC parameters */
@@ -886,6 +890,33 @@ static void print_test_result(int err)
 	ERR_print_errors_fp(stderr);
 }
 
+/* EVP_get_digestbynid() finds the digests of the engine only */
+static EVP_MD *get_digest(int nid)
+{
+    EVP_MD *md;
+
+    if (provider) {
+	T(md = EVP_MD_fetch(NULL, OBJ_nid2sn(nid), NULL));
+    } else {
+	/* not a fetched one, EVP_MD_free() does nothing with it */
+	T(md = (EVP_MD *)EVP_get_digestbynid(nid));
+    }
+    return md;
+}
+
+/*
+ * OpenSSL before 4.1 looks for the digest of a certificate in its own tables
+ * only, https://github.com/openssl/openssl/pull/30206 (the CI applies patches)
+ */
+static int verify_not_supported(void)
+{
+    unsigned long err = ERR_peek_last_error();
+
+    return provider && OpenSSL_version_num() < 0x40100000L
+	&& ERR_GET_LIB(err) == ERR_LIB_ASN1
+	&& ERR_GET_REASON(err) == ASN1_R_UNKNOWN_MESSAGE_DIGEST_ALGORITHM;
+}
+
 /* copy-paste from crypto/crmf/crmf_lib.c */
 static int X509_PUBKEY_cmp(const X509_PUBKEY *a, const X509_PUBKEY *b)
 {
@@ -903,6 +934,39 @@ static int X509_PUBKEY_cmp(const X509_PUBKEY *a, const X509_PUBKEY *b)
     if ((res = X509_ALGOR_cmp(algA, algB)) != 0)
 	return res;
     return !EVP_PKEY_cmp(X509_PUBKEY_get0(a), X509_PUBKEY_get0(b));
+}
+
+/* A signature with a changed bit must be rejected, returns 1 if it is */
+static int bad_signature_rejected(const unsigned char *sig, int siglen,
+				  const unsigned char *data, size_t data_len,
+				  EVP_MD *mdtype, EVP_PKEY *pkey)
+{
+    EVP_MD_CTX *md_ctx;
+    unsigned char *bad;
+    int verify, digest_verify;
+
+    T(bad = OPENSSL_memdup(sig, siglen));
+    bad[siglen / 2] ^= 1;
+
+    T(md_ctx = EVP_MD_CTX_new());
+    T(EVP_VerifyInit(md_ctx, mdtype));
+    T(EVP_VerifyUpdate(md_ctx, data, data_len));
+    verify = EVP_VerifyFinal(md_ctx, bad, siglen, pkey);
+    EVP_MD_CTX_free(md_ctx);
+
+    T(md_ctx = EVP_MD_CTX_new());
+    if (provider) {
+	T(EVP_DigestVerifyInit_ex(md_ctx, NULL, EVP_MD_get0_name(mdtype), NULL, NULL, pkey, NULL) > 0);
+    } else {
+	T(EVP_DigestVerifyInit(md_ctx, NULL, mdtype, NULL, pkey) > 0);
+    }
+    T(EVP_DigestVerifyUpdate(md_ctx, data, data_len) > 0);
+    digest_verify = EVP_DigestVerifyFinal(md_ctx, bad, siglen);
+    EVP_MD_CTX_free(md_ctx);
+
+    OPENSSL_free(bad);
+    ERR_clear_error();
+    return verify <= 0 && digest_verify <= 0;
 }
 
 static int test_cert(struct test_cert *tc)
@@ -996,9 +1060,15 @@ static int test_cert(struct test_cert *tc)
     TE(pk = X509_get0_pubkey(x));
     /* Similar to: openssl verify -partial_chain -check_ss_sig ... */
     /* X509_verify uses EVP_DigestVerify internally */
+    ERR_clear_error();
     err = X509_verify(x, pk);
-    print_test_result(err);
-    ret |= err != 1;
+    if (err != 1 && verify_not_supported()) {
+	printf("not supported by this OpenSSL\n");
+	ERR_clear_error();
+    } else {
+	print_test_result(err);
+	ret |= err != 1;
+    }
 
     /* Verify manually. */
     const ASN1_BIT_STRING *signature;
@@ -1013,13 +1083,20 @@ static int test_cert(struct test_cert *tc)
     printf("  EVP_Verify API\t\t");
     EVP_MD_CTX *md_ctx;
     T(md_ctx = EVP_MD_CTX_new());
-    const EVP_MD *mdtype;
-    T(mdtype = EVP_get_digestbynid(hash_nid));
+    EVP_MD *mdtype;
+    mdtype = get_digest(hash_nid);
     T(EVP_VerifyInit(md_ctx, mdtype));
     T(EVP_VerifyUpdate(md_ctx, tbs, tbs_len));
     err = EVP_VerifyFinal(md_ctx, ASN1_STRING_get0_data(signature), ASN1_STRING_length(signature), pk);
     print_test_result(err);
     EVP_MD_CTX_free(md_ctx);
+    ret |= err != 1;
+
+    printf("  Bad signature is rejected\t");
+    err = bad_signature_rejected(ASN1_STRING_get0_data(signature), ASN1_STRING_length(signature),
+				 tbs, tbs_len, mdtype, pk);
+    print_test_result(err);
+    EVP_MD_free(mdtype);
     ret |= err != 1;
 
     X509_free(x);
@@ -1047,6 +1124,74 @@ static int EC_KEY_create(int type, int param_nid, EC_KEY *dst)
     EVP_PKEY_free(pkey);
     EVP_PKEY_free(pkey2);
     return err;
+}
+
+/* Construct the public key from the curve and the raw key with the engine */
+static EVP_PKEY *engine_pubkey(int type, const struct test_param *t)
+{
+    EC_KEY *ec;
+    T(ec = EC_KEY_new());
+    T(EC_KEY_create(type, t->param, ec));
+    const EC_GROUP *group;
+    T(group = EC_KEY_get0_group(ec));
+    unsigned char *pub_key;
+    T(pub_key = OPENSSL_malloc(t->len * 2));
+    BUF_reverse(pub_key, t->pub_key, t->len * 2);
+    BIGNUM *x, *y;
+    T(y = BN_bin2bn(pub_key, t->len, NULL));
+    T(x = BN_bin2bn(pub_key + t->len, t->len, NULL));
+    OPENSSL_free(pub_key);
+    EC_POINT *pk;
+    T(pk = EC_POINT_new(group));
+    T(EC_POINT_set_affine_coordinates(group, pk, x, y, NULL));
+    BN_free(x);
+    BN_free(y);
+    T(EC_KEY_set_public_key(ec, pk));
+    EC_POINT_free(pk);
+
+    EVP_PKEY *pkey;
+    T(pkey = EVP_PKEY_new());
+    T(EVP_PKEY_assign(pkey, type, ec));
+    return pkey;
+}
+
+/* The same from SubjectPublicKeyInfo, for the provider and the engine */
+static EVP_PKEY *decoded_pubkey(int type, const struct test_param *t)
+{
+    STACK_OF(ASN1_TYPE) *seq;
+    ASN1_TYPE *curve;
+    ASN1_STRING *param;
+    ASN1_OCTET_STRING *raw;
+    X509_PUBKEY *pub;
+    unsigned char *der = NULL;
+    int len;
+    EVP_PKEY *pkey;
+
+    T(seq = sk_ASN1_TYPE_new_null());
+    T(curve = ASN1_TYPE_new());
+    ASN1_TYPE_set(curve, V_ASN1_OBJECT, OBJ_nid2obj(t->param));
+    T(sk_ASN1_TYPE_push(seq, curve));
+    T((len = i2d_ASN1_SEQUENCE_ANY(seq, &der)) > 0);
+    sk_ASN1_TYPE_pop_free(seq, ASN1_TYPE_free);
+    T(param = ASN1_STRING_new());
+    ASN1_STRING_set0(param, der, len);
+
+    T(raw = ASN1_OCTET_STRING_new());
+    T(ASN1_OCTET_STRING_set(raw, t->pub_key, t->len * 2));
+    der = NULL;
+    T((len = i2d_ASN1_OCTET_STRING(raw, &der)) > 0);
+    ASN1_OCTET_STRING_free(raw);
+
+    T(pub = X509_PUBKEY_new());
+    T(X509_PUBKEY_set0_param(pub, OBJ_nid2obj(type), V_ASN1_SEQUENCE, param, der, len));
+    /* encode and decode */
+    der = NULL;
+    T((len = i2d_X509_PUBKEY(pub, &der)) > 0);
+    X509_PUBKEY_free(pub);
+    const unsigned char *p = der;
+    T(pkey = d2i_PUBKEY(NULL, &p, len));
+    OPENSSL_free(der);
+    return pkey;
 }
 
 static int test_param(struct test_param *t)
@@ -1079,30 +1224,16 @@ static int test_param(struct test_param *t)
 	    OpenSSLDie(__FILE__, __LINE__, "invalid type");
     }
 
-    /* Manually construct public key */
-    EC_KEY *ec;
-    T(ec = EC_KEY_new());
-    T(EC_KEY_create(type, t->param, ec));
-    const EC_GROUP *group;
-    T(group = EC_KEY_get0_group(ec));
-    unsigned char *pub_key;
-    T(pub_key = OPENSSL_malloc(t->len * 2));
-    BUF_reverse(pub_key, t->pub_key, t->len * 2);
-    BIGNUM *x, *y;
-    T(y = BN_bin2bn(pub_key, t->len, NULL));
-    T(x = BN_bin2bn(pub_key + t->len, t->len, NULL));
-    OPENSSL_free(pub_key);
-    EC_POINT *pk;
-    T(pk = EC_POINT_new(group));
-    T(EC_POINT_set_affine_coordinates(group, pk, x, y, NULL));
-    BN_free(x);
-    BN_free(y);
-    T(EC_KEY_set_public_key(ec, pk));
-    EC_POINT_free(pk);
+    EVP_PKEY *pkey = decoded_pubkey(type, t);
+    if (!provider) {
+	EVP_PKEY *pkey2 = engine_pubkey(type, t);
 
-    EVP_PKEY *pkey;
-    T(pkey = EVP_PKEY_new());
-    T(EVP_PKEY_assign(pkey, type, ec));
+	printf("  EVP_PKEY_eq\t\t\t");
+	err = EVP_PKEY_eq(pkey, pkey2);
+	print_test_result(err);
+	ret |= err != 1;
+	EVP_PKEY_free(pkey2);
+    }
     int siglen = EVP_PKEY_size(pkey);
 
     /*
@@ -1129,8 +1260,8 @@ static int test_param(struct test_param *t)
 	printf("  EVP_Verify API\t\t");
 	EVP_MD_CTX *md_ctx;
 	T(md_ctx = EVP_MD_CTX_new());
-	const EVP_MD *mdtype;
-	T(mdtype = EVP_get_digestbynid(hash_nid));
+	EVP_MD *mdtype;
+	mdtype = get_digest(hash_nid);
 	T(EVP_VerifyInit(md_ctx, mdtype));
 	/* Feed byte-by-byte. */
 	size_t i;
@@ -1139,6 +1270,7 @@ static int test_param(struct test_param *t)
 	err = EVP_VerifyFinal(md_ctx, sig, siglen, pkey);
 	print_test_result(err);
 	EVP_MD_CTX_free(md_ctx);
+	EVP_MD_free(mdtype);
 	ret |= err != 1;
     }
 
@@ -1147,13 +1279,19 @@ static int test_param(struct test_param *t)
 	printf("  EVP_DigestVerifyInit API\t");
 	EVP_MD_CTX *md_ctx;
 	T(md_ctx = EVP_MD_CTX_new());
-	const EVP_MD *mdtype;
-	T(mdtype = EVP_get_digestbynid(hash_nid));
+	EVP_MD *mdtype;
+	mdtype = get_digest(hash_nid);
 	T(EVP_DigestVerifyInit(md_ctx, NULL, mdtype, NULL, pkey));
 	/* Verify in one step. */
 	err = EVP_DigestVerify(md_ctx, sig, siglen, t->data, t->data_len);
 	print_test_result(err);
 	EVP_MD_CTX_free(md_ctx);
+	ret |= err != 1;
+
+	printf("  Bad signature is rejected\t");
+	err = bad_signature_rejected(sig, siglen, t->data, t->data_len, mdtype, pkey);
+	print_test_result(err);
+	EVP_MD_free(mdtype);
 	ret |= err != 1;
     }
 
@@ -1167,6 +1305,7 @@ int main(int argc, char **argv)
     int ret = 0;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     struct test_param **tpp;
     for (tpp = test_params; *tpp; tpp++)

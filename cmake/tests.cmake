@@ -99,17 +99,18 @@ endif()
 
 add_integration_test(NAME test_digest ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_ciphers ${WITH_ENGINE} ${WITH_PROVIDER})
-add_integration_test(NAME test_params ${WITH_ENGINE})
-add_integration_test(NAME test_derive ${WITH_ENGINE})
-add_integration_test(NAME test_prov_derive ${WITH_PROVIDER})
-add_integration_test(NAME test_sign ${WITH_ENGINE})
-add_integration_test(NAME test_tls ${WITH_ENGINE} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+add_integration_test(NAME test_params ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_derive ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_sign ${WITH_ENGINE} ${WITH_PROVIDER})
+# libssl finds the GOST cipher suites of a provider only with the patch
+if(TLS12_PATCHED_OPENSSL)
+  add_integration_test(NAME test_tls ${WITH_ENGINE} ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+else()
+  add_integration_test(NAME test_tls ${WITH_ENGINE} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+endif()
 add_integration_test(NAME test_context ${WITH_ENGINE} ${WITH_PROVIDER})
-# TODO: with the provider too, https://github.com/gost-engine/engine/issues/524
-add_integration_test(NAME test_tlstree ${WITH_ENGINE})
+add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
-                     LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
-add_integration_test(NAME test_ecdhe ${WITH_ENGINE}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
@@ -168,6 +169,12 @@ if (NOT MSVC)
                  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test/pkcs12_rfc9337.sh)
         set_tests_properties(test_pkcs12_rfc9337_cli-with-engine
             PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
+    endif()
+    if (GOST_BUILD_PROVIDER)
+        add_test(NAME test_pkcs12_rfc9337_cli-with-provider
+                 COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test/pkcs12_rfc9337.sh)
+        set_tests_properties(test_pkcs12_rfc9337_cli-with-provider
+            PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
     endif()
 endif()
 

@@ -16,6 +16,7 @@
 #include "e_gost_err.h"
 #include "gost_lcl.h"
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <openssl/ssl.h>
 #include <openssl/bio.h>
 #include <openssl/rand.h>
@@ -63,8 +64,29 @@ struct certkey {
     X509 *cert;
 };
 
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/* Generate a key, the providers do not know the NIDs of the algorithms */
+static EVP_PKEY_CTX *keygen_ctx(const char *algname)
+{
+    EVP_PKEY_CTX *ctx;
+
+    if (provider) {
+	T(ctx = EVP_PKEY_CTX_new_from_name(NULL, algname, NULL));
+    } else {
+	EVP_PKEY *type;
+
+	T(type = EVP_PKEY_new());
+	T(EVP_PKEY_set_type_str(type, algname, strlen(algname)));
+	T(ctx = EVP_PKEY_CTX_new(type, NULL));
+	EVP_PKEY_free(type);
+    }
+    T(EVP_PKEY_keygen_init(ctx) > 0);
+    return ctx;
+}
+
 static int verbose;
-static const char *cipher_list;
 
 static void err(int eval, const char *fmt, ...)
 {
@@ -81,18 +103,12 @@ static void err(int eval, const char *fmt, ...)
 static void certgen(const char *algname, const char *paramset, struct certkey *ck)
 {
     /* Keygen. */
-    EVP_PKEY *tkey;
-    T(tkey = EVP_PKEY_new());
-    T(EVP_PKEY_set_type_str(tkey, algname, strlen(algname)));
-    EVP_PKEY_CTX *ctx;
-    T(ctx = EVP_PKEY_CTX_new(tkey, NULL));
-    T(EVP_PKEY_keygen_init(ctx));
+    EVP_PKEY_CTX *ctx = keygen_ctx(algname);
     if (paramset)
-	T(EVP_PKEY_CTX_ctrl_str(ctx, "paramset", paramset));
+	T(EVP_PKEY_CTX_ctrl_str(ctx, "paramset", paramset) > 0);
     EVP_PKEY *pkey = NULL;
     T((EVP_PKEY_keygen(ctx, &pkey)) == 1);
     EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(tkey);
 
     /* REQ. */
     X509_REQ *req = NULL;
@@ -155,7 +171,7 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 }
 
 /* Non-blocking BIO test mechanic is based on sslapitest.c */
-int test(const char *algname, const char *paramset)
+int test(const char *algname, const char *paramset, const char *cipher)
 {
     int ret = 0;
 
@@ -177,6 +193,8 @@ int test(const char *algname, const char *paramset)
     T(SSL_CTX_set_max_proto_version(sctx, TLS1_2_VERSION));
 
     T(cctx = SSL_CTX_new(TLS_client_method()));
+    if (cipher)
+	T(SSL_CTX_set_cipher_list(cctx, cipher));
 
     /* create_ssl_objects */
     SSL *serverssl, *clientssl;
@@ -236,6 +254,8 @@ int test(const char *algname, const char *paramset)
     T(SSL_do_handshake(clientssl) == 1);
     printf("Protocol: %s\n", SSL_get_version(clientssl));
     printf("Cipher:   %s\n", SSL_get_cipher_name(clientssl));
+    if (cipher)
+	T(strcmp(SSL_get_cipher_name(clientssl), cipher) == 0);
     if (verbose) {
         SSL_SESSION *sess = SSL_get0_session(clientssl);
         SSL_SESSION_print_fp(stdout, sess);
@@ -276,20 +296,30 @@ int main(int argc, char **argv)
     int ret = 0;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     char *p;
     if ((p = getenv("VERBOSE")))
 	verbose = atoi(p);
 
-    ret |= test("rsa", NULL);
-    cipher_list = "LEGACY-GOST2012-GOST8912-GOST8912";
-    ret |= test("gost2012_256", "A");
-    ret |= test("gost2012_256", "B");
-    ret |= test("gost2012_256", "C");
-    ret |= test("gost2012_256", "TCA");
-    ret |= test("gost2012_512", "A");
-    ret |= test("gost2012_512", "B");
-    ret |= test("gost2012_512", "C");
+    ret |= test("rsa", NULL, NULL);
+
+    static const char *const ciphers[] = {
+	"GOST2012-KUZNYECHIK-KUZNYECHIKOMAC",
+	"GOST2012-MAGMA-MAGMAOMAC",
+	"IANA-GOST2012-GOST8912-GOST8912",
+	"LEGACY-GOST2012-GOST8912-GOST8912",
+    };
+    size_t i;
+    for (i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); i++) {
+	ret |= test("gost2012_256", "A", ciphers[i]);
+	ret |= test("gost2012_256", "B", ciphers[i]);
+	ret |= test("gost2012_256", "C", ciphers[i]);
+	ret |= test("gost2012_256", "TCA", ciphers[i]);
+	ret |= test("gost2012_512", "A", ciphers[i]);
+	ret |= test("gost2012_512", "B", ciphers[i]);
+	ret |= test("gost2012_512", "C", ciphers[i]);
+    }
 
     if (ret)
 	printf(cDRED "= Some tests FAILED!\n" cNORM);
