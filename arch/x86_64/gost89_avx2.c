@@ -141,7 +141,7 @@ static GOST89_AVX2_INLINE void gost89_avx2_store(byte * p, __m256i v)
 GOST89_AVX2_TARGET
 static void gost89_avx2_setup(gost_ctx * c, gost89_avx2_ks * ks)
 {
-    const __m256i f8 = _mm256_set1_epi8((char)0xf8);
+    const __m256i f8 = _mm256_set1_epi8(-8);    /* 0xf8 */
     const __m256i x07 = _mm256_set1_epi8(7);
     int i;
 
