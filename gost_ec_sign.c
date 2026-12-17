@@ -354,7 +354,7 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 
     do {
         do {
-            if (!BN_rand_range(k, order)) {
+            if (!BN_priv_rand_range(k, order)) {
                 GOSTerr(GOST_F_GOST_EC_SIGN, GOST_R_RNG_ERROR);
                 goto err;
             }
@@ -873,7 +873,7 @@ int gost_ec_keygen(EC_KEY *ec)
     }
 
     do {
-        if (!BN_rand_range(d, order)) {
+        if (!BN_priv_rand_range(d, order)) {
             GOSTerr(GOST_F_GOST_EC_KEYGEN, GOST_R_RNG_ERROR);
             goto end;
         }

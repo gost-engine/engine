@@ -671,30 +671,41 @@ static void gost_key_impl(gost_ctx * c, const byte * k)
 /*
  * Take a new random key mask from the pool, refill it when empty. The first
  * key after kboxinit() takes a single mask from RAND, so that setting up a
- * context for a short message costs as much as before the pool.
+ * context for a short message costs as much as before the pool. Without random
+ * bytes it returns 0 and the mask does not change.
  */
-static void gost_new_mask(gost_ctx * c)
+static int gost_new_mask(gost_ctx * c)
 {
     if (c->mask_left == GOST_MASK_FRESH) {
-        RAND_priv_bytes((unsigned char *)c->mask, sizeof(c->mask));
+        if (RAND_priv_bytes((unsigned char *)c->mask, sizeof(c->mask)) <= 0) {
+            memset(c->mask, 0, sizeof(c->mask));
+            return 0;
+        }
         c->mask_left = 0;
-        return;
+        return 1;
     }
     if (c->mask_left == 0 || c->mask_left > GOST_MASK_POOL) {
-        RAND_priv_bytes((unsigned char *)c->mask_pool, sizeof(c->mask_pool));
+        if (RAND_priv_bytes((unsigned char *)c->mask_pool,
+                            sizeof(c->mask_pool)) <= 0) {
+            c->mask_left = 0;
+            return 0;
+        }
         c->mask_left = GOST_MASK_POOL;
     }
     c->mask_left--;
     memcpy(c->mask, c->mask_pool + 8 * c->mask_left, sizeof(c->mask));
     /* a used mask is not kept in the pool */
     OPENSSL_cleanse(c->mask_pool + 8 * c->mask_left, sizeof(c->mask));
+    return 1;
 }
 
 /* Set 256 bit gost89 key into context */
-void gost_key(gost_ctx * c, const byte * k)
+int gost_key(gost_ctx * c, const byte * k)
 {
-    gost_new_mask(c);
+    int ret = gost_new_mask(c);
+
     gost_key_impl(c, k);
+    return ret;
 }
 
 /* Set 256 bit gost89 key into context without key mask */
@@ -720,15 +731,17 @@ int magma_key_equal(const gost_ctx * c, const byte * k)
 }
 
 /* Set 256 bit Magma key into context */
-void magma_key(gost_ctx * c, const byte * k)
+int magma_key(gost_ctx * c, const byte * k)
 {
     int i, j;
-    gost_new_mask(c);
+    int ret = gost_new_mask(c);
+
     for (i = 0, j = 0; i < 8; ++i, j += 4) {
         c->key[i] =
             (k[j + 3] | (k[j + 2] << 8) | (k[j + 1] << 16) | ((word32) k[j] <<
                                                              24))  - c->mask[i];
     }
+    return ret;
 }
 
 void magma_master_key(gost_ctx *c, const byte *k) {

@@ -144,7 +144,7 @@ static void *keymgmt_mac_gen(void *genctx, OSSL_CALLBACK *osslcb, void *cbarg)
 
     if (gctx->key_set) {
         memcpy(key->key, gctx->key, MAC_KEY_SIZE);
-    } else if (RAND_bytes(key->key, MAC_KEY_SIZE) <= 0) {
+    } else if (RAND_priv_bytes(key->key, MAC_KEY_SIZE) <= 0) {
         keymgmt_mac_free(key);
         return NULL;
     }

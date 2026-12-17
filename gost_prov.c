@@ -64,6 +64,12 @@ static PROV_CTX *provider_ctx_new(const OSSL_CORE_HANDLE *core,
         && (ctx->proverr_handle = proverr_new_handle(core, in)) != NULL
         && (ctx->libctx = OSSL_LIB_CTX_new_child(core, in)) != NULL) {
         ctx->core_handle = core;
+        for (; in->function_id != 0; in++) {
+            if (in->function_id == OSSL_FUNC_GET_ENTROPY)
+                ctx->get_entropy = OSSL_FUNC_get_entropy(in);
+            else if (in->function_id == OSSL_FUNC_CLEANUP_ENTROPY)
+                ctx->cleanup_entropy = OSSL_FUNC_cleanup_entropy(in);
+        }
 
         /* Ugly hack */
         err_handle = ctx->proverr_handle;
@@ -106,6 +112,8 @@ static const OSSL_ALGORITHM *gost_operation(void *vprovctx,
         return GOST_prov_keyexch;
     case OSSL_OP_ASYM_CIPHER:
         return GOST_prov_asym_cipher;
+    case OSSL_OP_RAND:
+        return GOST_prov_rands;
     }
     return NULL;
 }

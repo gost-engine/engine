@@ -101,6 +101,8 @@ add_integration_test(NAME test_digest ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_ciphers ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_params ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_derive ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_prov_rand ${WITH_PROVIDER})
+add_integration_test(NAME test_rand_failure ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_sign ${WITH_ENGINE} ${WITH_PROVIDER})
 # libssl finds the GOST cipher suites of a provider only with the patch
 if(TLS12_PATCHED_OPENSSL)

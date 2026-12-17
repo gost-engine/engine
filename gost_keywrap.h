@@ -19,8 +19,9 @@
  * ukm - 8byte user key material
  * outputKey - 32byte buffer to store diversified key
  *
+ * Returns 1, and 0 without random bytes for the key masks
  */
-void keyDiversifyCryptoPro(gost_ctx * ctx,
+int keyDiversifyCryptoPro(gost_ctx * ctx,
                            const unsigned char *inputKey,
                            const unsigned char *ukm,
                            unsigned char *outputKey);
@@ -31,6 +32,8 @@ void keyDiversifyCryptoPro(gost_ctx * ctx,
  * ukm - 8 byte (64 bit) user key material,
  * sessionKey - 32-byte (256-bit) key to be wrapped
  * wrappedKey - 44-byte buffer to store wrapped key
+ *
+ * Returns 1, and 0 without random bytes for the key masks
  */
 
 int keyWrapCryptoPro(gost_ctx * ctx,
