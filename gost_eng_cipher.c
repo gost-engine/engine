@@ -5,6 +5,7 @@
 #include <openssl/objects.h>
 #include "gost_lcl.h"
 #include "gost_eng_cipher.h"
+#include "gost_cipher_details.h"
 
 struct gost_eng_cipher_st {
     GOST_cipher *cipher;
@@ -103,34 +104,38 @@ int GOST_eng_cipher_nid(const GOST_eng_cipher *c)
     return GOST_cipher_nid(c->cipher);
 }
 
+/*
+ * Called for every EVP call on a context, so the nid is compared directly
+ * (the descriptors are in this library) in a table which is not rebuilt
+ */
 static const GOST_cipher *gost_cipher_from_nid(int nid)
 {
-    GOST_cipher *list[] = {
+    static const GOST_cipher *const list[] = {
+        &magma_mgm_cipher,
+        &grasshopper_mgm_cipher,
+        &magma_ctr_cipher,
+        &grasshopper_ctr_cipher,
+        &magma_ctr_acpkm_cipher,
+        &magma_ctr_acpkm_omac_cipher,
+        &grasshopper_ctr_acpkm_cipher,
+        &grasshopper_ctr_acpkm_omac_cipher,
+        &magma_cbc_cipher,
+        &grasshopper_cbc_cipher,
+        &magma_ecb_cipher,
+        &grasshopper_ecb_cipher,
+        &grasshopper_cfb_cipher,
+        &grasshopper_ofb_cipher,
         &Gost28147_89_cipher,
         &Gost28147_89_cbc_cipher,
         &Gost28147_89_cnt_cipher,
         &Gost28147_89_cnt_12_cipher,
-        &magma_ctr_cipher,
-        &magma_ctr_acpkm_cipher,
-        &magma_ctr_acpkm_omac_cipher,
-        &magma_ecb_cipher,
-        &magma_cbc_cipher,
-        &magma_mgm_cipher,
-        &grasshopper_ecb_cipher,
-        &grasshopper_cbc_cipher,
-        &grasshopper_cfb_cipher,
-        &grasshopper_ofb_cipher,
-        &grasshopper_ctr_cipher,
-        &grasshopper_mgm_cipher,
-        &grasshopper_ctr_acpkm_cipher,
-        &grasshopper_ctr_acpkm_omac_cipher,
         &magma_kexp15_cipher,
         &kuznyechik_kexp15_cipher
     };
     size_t i;
 
     for (i = 0; i < sizeof(list) / sizeof(list[0]); i++) {
-        if (GOST_cipher_nid(list[i]) == nid)
+        if (list[i]->nid == nid)
             return list[i];
     }
     return NULL;

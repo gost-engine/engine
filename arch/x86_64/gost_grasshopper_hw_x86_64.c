@@ -15,7 +15,7 @@
 # define GRASSHOPPER_HW_X86_64(name, min, enc1, dec1) {                 \
         name, min, grasshopper_encrypt_blocks_avx2, grasshopper_decrypt_blocks_avx2, \
         grasshopper_cbc_decrypt_blocks_avx2, grasshopper_ctr_blocks_avx2, \
-        enc1, dec1                                                      \
+        enc1, dec1, grasshopper_ctr_bytes_avx2                          \
     }
 
 static const GRASSHOPPER_HW grasshopper_hw_avx2 =
@@ -46,7 +46,7 @@ static const GRASSHOPPER_HW grasshopper_hw_avx512 =
 static const GRASSHOPPER_HW grasshopper_hw_ssse3 = {
     "ssse3", GRASSHOPPER_SSSE3_MIN_BLOCKS, grasshopper_encrypt_blocks_ssse3,
     grasshopper_decrypt_blocks_ssse3, grasshopper_cbc_decrypt_blocks_ssse3,
-    grasshopper_ctr_blocks_ssse3, NULL, NULL
+    grasshopper_ctr_blocks_ssse3, NULL, NULL, NULL
 };
 #endif
 

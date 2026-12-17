@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gost_visibility.h"
+#include "gost_tls12_additional_kdftree.h"
 #include <stdint.h>
 
 int gost_tlstree_magma_cbc(const unsigned char *in, unsigned char *out,
@@ -13,8 +14,12 @@ int gost_tlstree_grasshopper_mgm(const unsigned char *in, unsigned char *out,
                                  const unsigned char *tlsseq, int mode);
 
 /*
- * TLSTREE keys change rarely (level 3 every 8 records or more), so the
- * outputs of the three levels are cached with their seeds. The master key is
+ * TLSTREE keys change rarely (level 3 every 8 records or more, except
+ * Magma-MGM-S: every record), so the outputs of the three levels are cached
+ * with their seeds, and the HMAC key of level 3 (the output of level 2) is
+ * kept prepared. When the hash computes several messages at once faster,
+ * the level 3 keys of up to 3 next key changes are derived with the current
+ * one, while levels 1 and 2 stay. The master key is
  * kept too and compared in constant time on every call, a cache which was
  * not cleared after a key change is detected and recomputed.
  * All fields are secret or derived from secrets except seeds, cipher_id and
@@ -24,11 +29,15 @@ int gost_tlstree_grasshopper_mgm(const unsigned char *in, unsigned char *out,
 typedef struct {
     unsigned char key[32];          /* master key */
     unsigned char k[3][32];         /* outputs of levels 1..3 */
+    unsigned char next[3][32];      /* level 3 of seeds next_seed[] */
+    gost_kdftree_key hmac;          /* HMAC key k[1] of level 3 */
     uint64_t seed[3];
+    uint64_t next_seed[3];
     int cipher_id;
     int mode;
     int levels;                     /* valid levels, 0..3 */
     int installed;                  /* k[2] is the key installed by the owner */
+    int n_next;                     /* valid in next[], for levels 1, 2 as k */
 } gost_tlstree_cache;
 
 GOST_INTERNAL void gost_tlstree_cache_clear(gost_tlstree_cache *cache);

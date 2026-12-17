@@ -829,6 +829,24 @@ static int magma_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *out,
     }
     blocks = lasted / MAGMA_BLOCK_SIZE;
 
+    /*
+     * Without key meshing all the rest in one call, the partial last block
+     * included: its keystream comes from the same pass, buf keeps it for
+     * the next call (it is read only after a partial block)
+     */
+    if (hw != NULL && hw->magma_ctr_bytes != NULL && !c->key_meshing
+        && (lasted + MAGMA_BLOCK_SIZE - 1) / MAGMA_BLOCK_SIZE
+           >= hw->min_blocks) {
+        size_t n = (lasted + MAGMA_BLOCK_SIZE - 1) / MAGMA_BLOCK_SIZE;
+
+        hw->magma_ctr_bytes(&(c->cctx), iv, in_ptr, out_ptr, lasted,
+                            lasted % MAGMA_BLOCK_SIZE ? buf : NULL);
+        c->count += n * MAGMA_BLOCK_SIZE;
+        num += lasted;
+        lasted = 0;
+        blocks = 0;
+    }
+
     if (hw != NULL && blocks >= hw->min_blocks) {
         while (blocks > 0) {
             size_t chunk = blocks;

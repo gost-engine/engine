@@ -11,7 +11,7 @@
 # define GRASSHOPPER_HW_AARCH64(name) {                                 \
         name, GRASSHOPPER_NEON_MIN_BLOCKS, grasshopper_encrypt_blocks_neon, \
         grasshopper_decrypt_blocks_neon, grasshopper_cbc_decrypt_blocks_neon, \
-        grasshopper_ctr_blocks_neon, NULL, NULL                         \
+        grasshopper_ctr_blocks_neon, NULL, NULL, NULL                   \
     }
 
 static const GRASSHOPPER_HW grasshopper_hw_neon = GRASSHOPPER_HW_AARCH64("neon");

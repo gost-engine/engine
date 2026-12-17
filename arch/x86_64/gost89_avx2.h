@@ -28,11 +28,11 @@
 # define GOST89_AVX2_PARALLEL_BLOCKS 32
 
 /*
- * Do not use AVX2 path for shorter inputs: inputs of up to 16 blocks take
- * one pass of the 16-block kernel (gost89_x86_128_kernel.h), which costs as
- * much as about 3 blocks of the table code
+ * Do not use AVX2 path for shorter inputs: inputs of up to 8 blocks take
+ * one pass of the 8-block kernel, which costs as much as about 1.6 blocks
+ * of the table code
  */
-# define GOST89_AVX2_MIN_BLOCKS 4
+# define GOST89_AVX2_MIN_BLOCKS 2
 
 /* Blocks buffered at once by CBC and CTR helpers (one AVX-512 pass) */
 # define GOST89_AVX2_CHUNK_BLOCKS 64
@@ -78,6 +78,13 @@ GOST_INTERNAL void gost89_avx2_xor(byte * out, const byte * in, const byte * gam
  */
 GOST_INTERNAL void magma_ctr_avx2(gost_ctx * c, byte * iv, const byte * in, byte * out,
                     size_t blocks, byte * buf);
+/*
+ * The same for len bytes, the last block may be partial: iv is advanced
+ * by (len + 7) / 8 and buf gets the keystream of the last block
+ */
+GOST_INTERNAL void magma_ctr_bytes_avx2(gost_ctx * c, byte * iv,
+                          const byte * in, byte * out, size_t len,
+                          byte * buf);
 
 # endif
 #endif

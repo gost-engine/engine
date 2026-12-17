@@ -53,6 +53,14 @@ typedef struct gost89_hw_st {
     /* gost_enc4_with_keys() for any input, NULL for the generic code */
     void (*enc4) (gost_ctx * c, const byte * keys, const byte * in,
                   byte * out);
+    /*
+     * Magma CTR for len bytes, the last block may be partial: as magma_ctr
+     * for (len + 7) / 8 blocks, the keystream of the last (partial) block
+     * is stored to buf if it is not NULL. The partial block is processed
+     * with the others instead of by the table code. NULL if not available.
+     */
+    void (*magma_ctr_bytes) (gost_ctx * c, byte * iv, const byte * in,
+                             byte * out, size_t len, byte * buf);
 } GOST89_HW;
 
 /* The code for this CPU, NULL if there is none (the generic code only) */
