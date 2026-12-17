@@ -344,7 +344,7 @@ static const struct {
 
 static void test_records(void)
 {
-    static const unsigned char iv[16], data[8192];
+    static const unsigned char iv[16] = { 0 }, data[8192] = { 0 };
     static unsigned char out[8192 + 16];
     size_t i, r, len, out_len;
 

@@ -99,8 +99,11 @@ static void err(int eval, const char *fmt, ...)
     exit(eval);
 }
 
-/* Generate simple cert+key pair. Based on req.c */
-static void certgen(const char *algname, const char *paramset, struct certkey *ck)
+/*
+ * Generate simple cert+key pair, self-signed if there is no ca. Based on req.c
+ */
+static void certgen(const char *algname, const char *paramset,
+                    struct certkey *ca, struct certkey *ck)
 {
     /* Keygen. */
     EVP_PKEY_CTX *ctx = keygen_ctx(algname);
@@ -116,8 +119,8 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
     T(X509_REQ_set_version(req, 0L));
     X509_NAME *name;
     T(name = X509_NAME_new());
-    T(X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, (unsigned char *)"Test CA", -1, -1, 0));
-    T(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char *)"Test Key", -1, -1, 0));
+    T(X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, (unsigned char *)"Test", -1, -1, 0));
+    T(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char *)(ca ? "Test Key" : "Test CA"), -1, -1, 0));
     T(X509_REQ_set_subject_name(req, name));
     T(X509_REQ_set_pubkey(req, pkey));
     X509_NAME_free(name);
@@ -129,7 +132,8 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
     BIGNUM *brnd = BN_new();
     T(BN_rand(brnd, 20 * 8 - 1, -1, 0));
     T(BN_to_ASN1_INTEGER(brnd, X509_get_serialNumber(x509ss)));
-    T(X509_set_issuer_name(x509ss, X509_REQ_get_subject_name(req)));
+    T(X509_set_issuer_name(x509ss, ca ? X509_get_subject_name(ca->cert)
+					: X509_REQ_get_subject_name(req)));
     T(X509_gmtime_adj(X509_getm_notBefore(x509ss), 0));
     T(X509_time_adj_ex(X509_getm_notAfter(x509ss), 1, 0, NULL));
     T(X509_set_subject_name(x509ss, X509_REQ_get_subject_name(req)));
@@ -139,9 +143,10 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 
     X509V3_CTX v3ctx;
     X509V3_set_ctx_nodb(&v3ctx);
-    X509V3_set_ctx(&v3ctx, x509ss, x509ss, NULL, NULL, 0);
+    X509V3_set_ctx(&v3ctx, ca ? ca->cert : x509ss, x509ss, NULL, NULL, 0);
     X509_EXTENSION *ext;
-    T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints, "critical,CA:TRUE"));
+    T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_basic_constraints,
+				  ca ? "critical,CA:FALSE" : "critical,CA:TRUE"));
     T(X509_add_ext(x509ss, ext, 0));
     X509_EXTENSION_free(ext);
     T(ext = X509V3_EXT_conf_nid(NULL, &v3ctx, NID_subject_key_identifier, "hash"));
@@ -153,7 +158,7 @@ static void certgen(const char *algname, const char *paramset, struct certkey *c
 
     EVP_MD_CTX *mctx;
     T(mctx = EVP_MD_CTX_new());
-    T(EVP_DigestSignInit(mctx, NULL, NULL, NULL, pkey));
+    T(EVP_DigestSignInit(mctx, NULL, NULL, NULL, ca ? ca->pkey : pkey));
     T(X509_sign_ctx(x509ss, mctx));
     EVP_MD_CTX_free(mctx);
 #if 0
@@ -180,8 +185,13 @@ int test(const char *algname, const char *paramset, const char *cipher)
 	printf(cBLUE ":%s", paramset);
     printf(cNORM "\n");
 
-    struct certkey ck;
-    certgen(algname, paramset, &ck);
+    /*
+     * libssl checks the digest of the signature of a certificate only if it is
+     * not self-signed, so issue it from a CA.
+     */
+    struct certkey ca, ck;
+    certgen(algname, paramset, NULL, &ca);
+    certgen(algname, paramset, &ca, &ck);
 
     SSL_CTX *cctx, *sctx;
 
@@ -189,10 +199,18 @@ int test(const char *algname, const char *paramset, const char *cipher)
     T(SSL_CTX_use_certificate(sctx, ck.cert));
     T(SSL_CTX_use_PrivateKey(sctx, ck.pkey));
     T(SSL_CTX_check_private_key(sctx));
+    T(X509_STORE_add_cert(SSL_CTX_get_cert_store(sctx), ca.cert));
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                       NULL);
     T(SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION));
     T(SSL_CTX_set_max_proto_version(sctx, TLS1_2_VERSION));
 
+    /* The client has a certificate too, both parties verify the other one */
     T(cctx = SSL_CTX_new(TLS_client_method()));
+    T(SSL_CTX_use_certificate(cctx, ck.cert));
+    T(SSL_CTX_use_PrivateKey(cctx, ck.pkey));
+    T(X509_STORE_add_cert(SSL_CTX_get_cert_store(cctx), ca.cert));
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
     if (cipher)
 	T(SSL_CTX_set_cipher_list(cctx, cipher));
 
@@ -288,6 +306,8 @@ int test(const char *algname, const char *paramset, const char *cipher)
     /* Every responsible process should free this. */
     X509_free(ck.cert);
     EVP_PKEY_free(ck.pkey);
+    X509_free(ca.cert);
+    EVP_PKEY_free(ca.pkey);
     return ret;
 }
 
