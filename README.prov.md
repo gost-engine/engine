@@ -78,6 +78,26 @@ With the `openssl` command:
 
     openssl pkeyutl -derive -inkey my.pem -peerkey peer.pem -pkeyopt hexkdf-ukm:1d80603c8544c727 -pkeyopt vko:256
 
+Random generator:
+- GOST-HASH-DRBG: R 1323565.1.006-2017 with GOST R 34.11-2012
+
+It is used only when the configuration asks for it, then it makes all the
+random numbers of OpenSSL, the keys included:
+
+    openssl_conf = openssl_def
+
+    [openssl_def]
+    providers = providers
+    random = random
+
+    [random]
+    random = GOST-HASH-DRBG
+    # md_gost12_512 is the default, md_gost12_256 is the other choice
+    # digest = md_gost12_512
+
+The seed (384 bits) is taken from the entropy source of OpenSSL, usually the
+one of the operating system. The `seed` option of this section selects another.
+
 TLS1.3:
 - OpenSSL patch has been implemented that allows to connect TLS1.3 using a provider.
 

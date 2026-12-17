@@ -65,6 +65,9 @@ struct provider_ctx_st {
     OSSL_LIB_CTX *libctx;
     const OSSL_CORE_HANDLE *core_handle;
     struct proverr_functions_st *proverr_handle;
+    /* The entropy source of libcrypto, for a random generator with no parent */
+    OSSL_FUNC_get_entropy_fn *get_entropy;
+    OSSL_FUNC_cleanup_entropy_fn *cleanup_entropy;
 };
 typedef struct provider_ctx_st PROV_CTX;
 
@@ -91,6 +94,7 @@ extern const OSSL_ALGORITHM GOST_prov_signature[];
 extern const OSSL_ALGORITHM GOST_prov_decoder[];
 extern const OSSL_ALGORITHM GOST_prov_keyexch[];
 extern const OSSL_ALGORITHM GOST_prov_asym_cipher[];
+extern const OSSL_ALGORITHM GOST_prov_rands[];
 
 /* keymgmt for GOST MAC secret keys (gost_prov_keymgmt_mac.c) */
 extern const OSSL_DISPATCH id_gost_mac_keymgmt_mac_functions[];
