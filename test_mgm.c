@@ -12,6 +12,8 @@
 
 #include <openssl/engine.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
+#include <openssl/provider.h>
 #include <string.h>
 
 #include "gost_grasshopper_cipher.h"
@@ -260,6 +262,45 @@ static struct testcase {
     { 0 }
 };
 
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/*
+ * Set the constants of TLSTREE, and the number of the record: with the
+ * parameters of the provider, which need no patch of OpenSSL, or with the
+ * ctrls of the engine
+ */
+static int set_tlstree(EVP_CIPHER_CTX *ctx, const char *mode,
+                       const unsigned char *seqnum)
+{
+    if (provider) {
+        OSSL_PARAM params[2];
+
+        params[1] = OSSL_PARAM_construct_end();
+        if (mode != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree_mode",
+                                                          (void *)mode,
+                                                          strlen(mode));
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        /* after the mode, as libssl does */
+        if (seqnum != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree",
+                                                          (void *)seqnum, 0);
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        return 1;
+    }
+    return (mode == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0,
+                                   (void *)mode) > 0)
+        && (seqnum == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0,
+                                   (void *)seqnum) > 0);
+}
+
 static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned char *nonce, size_t nlen,
                       const unsigned char *aad, size_t alen, const unsigned char *ptext, size_t plen,
                       const unsigned char *exp_ctext, const unsigned char *exp_tag,
@@ -283,8 +324,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce);                    // Initialise key and IV
 
     if (seqnum && tlstree_mode) {
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0, (void *)tlstree_mode);
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0, (void *)seqnum);
+        OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
     }
 
     memset(c, 0, plen);
@@ -326,8 +366,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce);
 
     if (seqnum && tlstree_mode) {
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0, (void *)tlstree_mode);
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0, (void *)seqnum);
+        OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
     }
 
     memset(c, 0, plen);
@@ -364,12 +403,59 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     return ret;
 }
 
+/* Encrypt a record, the cipher is set already if it is NULL */
+static void new_key_record(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *ciph,
+                           const char *mode, const unsigned char *key,
+                           const unsigned char *nonce, unsigned char out[48])
+{
+    static const unsigned char seq[8] = { 0, 0, 0, 0, 0, 0, 0, 5 };
+    static const unsigned char data[32] = { 0 };
+    int len;
+
+    memset(out, 0, 48);
+    OPENSSL_assert(EVP_EncryptInit_ex(ctx, ciph, NULL, key, nonce) > 0);
+    OPENSSL_assert(set_tlstree(ctx, mode, seq));
+    OPENSSL_assert(EVP_EncryptUpdate(ctx, NULL, &len, seq, sizeof(seq)) > 0);
+    OPENSSL_assert(EVP_EncryptUpdate(ctx, out, &len, data, sizeof(data)) > 0);
+    OPENSSL_assert(EVP_EncryptFinal_ex(ctx, out + len, &len) > 0);
+    OPENSSL_assert(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                       EVP_CIPHER_CTX_iv_length(ctx),
+                                       out + sizeof(data)) > 0);
+}
+
+/*
+ * A context with a new key must not use the TLSTREE keys of the old one. The
+ * record has the same number, so only the key tells that they have changed.
+ */
+static int test_new_key(const EVP_CIPHER *ciph, const char *name,
+                        const char *mode)
+{
+    static const unsigned char key1[32] = { 1 }, key2[32] = { 2 };
+    static const unsigned char nonce1[16] = { 3 }, nonce2[16] = { 4 };
+    unsigned char old[48], out[48], expected[48];
+    EVP_CIPHER_CTX *fresh = EVP_CIPHER_CTX_new();
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int test;
+
+    OPENSSL_assert(fresh != NULL && ctx != NULL);
+    printf("New key in the same context %s [%s]: ", name, mode);
+    new_key_record(fresh, ciph, mode, key2, nonce2, expected);
+    new_key_record(ctx, ciph, mode, key1, nonce1, old);
+    new_key_record(ctx, NULL, mode, key2, nonce2, out);
+    TEST_ASSERT(memcmp(old, expected, sizeof(old)) == 0
+                || memcmp(out, expected, sizeof(out)) != 0);
+    EVP_CIPHER_CTX_free(fresh);
+    EVP_CIPHER_CTX_free(ctx);
+    return test;
+}
+
 int main(void)
 {
     int ret = 0;
     const struct testcase *t;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     for (t = testcases; t->sn; t++) {
         int small;
@@ -389,6 +475,8 @@ int main(void)
                               t->aad, t->aad_len, t->plaintext, t->ptext_len,
                               t->expected, t->expected_tag, t->key,
                               t->tlstree_mode, t->seqnum, small);
+        ret |= test_new_key(ciph, name, "light");
+        ret |= test_new_key(ciph, name, "strong");
         EVP_CIPHER_free(ciph_prov);
     }
 

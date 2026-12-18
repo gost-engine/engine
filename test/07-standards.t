@@ -12,7 +12,7 @@ my $target = $ARGV[0] // '';
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' - expected one of @valid_target");
 }
-plan(9);
+plan(11);
 use Cwd 'abs_path';
 
 my $openssl_bin = $ENV{OPENSSL_PROGRAM} || "openssl";
@@ -98,6 +98,51 @@ sub mac_cmd {
 sub hmac_cmd {
     my ($md, $key) = @_;
     return "$openssl_bin dgst -binary -$md -mac hmac -macopt hexkey:$key $tmp.dat";
+}
+
+# KDF_GOSTR3411_2012_256 of RFC 7836 4.5: one HMAC
+sub kdf_gostr {
+    my ($key, $label, $seed) = @_;
+    write_file("$tmp.dat", "\x01$label\0$seed\x01\x00");
+    return unpack("H*", `@{[hmac_cmd('md_gost12_256', $key)]}`);
+}
+
+# TLSTREE: the constants C_1, C_2, C_3 of RFC 9189 8.1 and RFC 9367 4.1.2
+my %tlstree_const = (
+    'magma-ctr-omac'      => [ 'ffffffc000000000', 'fffffffffe000000', 'fffffffffffff000' ],
+    'kuznyechik-ctr-omac' => [ 'ffffffff00000000', 'fffffffffff80000', 'ffffffffffffffc0' ],
+    'magma-mgm-l'         => [ 'ffe0000000000000', 'ffffffffc0000000', 'ffffffffffffff80' ],
+    'kuznyechik-mgm-s'    => [ 'ffffffffe0000000', 'ffffffffffff0000', 'fffffffffffffff8' ],
+);
+
+# Returns the keys of the three levels, the last one is the key of the
+# record. The sequence number is 8 bytes in hex
+sub tlstree {
+    my ($suite, $key, $seq) = @_;
+    my @keys;
+    foreach my $level (1 .. 3) {
+        my $seed = pack("H*", $seq) & pack("H*", $tlstree_const{$suite}[$level - 1]);
+        $key = kdf_gostr($key, "level$level", $seed);
+        push @keys, $key;
+    }
+    return @keys;
+}
+
+# CryptoPro KEK diversification, RFC 4357 6.5
+sub cp_divers {
+    my ($key, $ukm) = @_;
+    foreach my $byte (unpack("C8", pack("H*", $ukm))) {
+        my @k = unpack("V8", pack("H*", $key));
+        my @sum = (0, 0);
+        foreach my $j (0 .. 7) {
+            # the words with the bit set go to the first sum
+            my $n = $byte >> $j & 1 ? 0 : 1;
+            $sum[$n] = ($sum[$n] + $k[$j]) % 2 ** 32;
+        }
+        write_file("$tmp.dat", pack("H*", $key));
+        $key = unpack("H*", `@{[enc_cmd('gost89', $key, unpack("H*", pack("V2", @sum)))]}`);
+    }
+    return $key;
 }
 
 # 1. Block ciphers: RFC 7801, RFC 8891 and GOST R 34.13-2015 appendix A
@@ -191,7 +236,67 @@ subtest 'HMAC and PRF' => sub {
     }
 };
 
-# 4. TLS 1.2 records: RFC 9189 A.1.2 and A.2.1, all the data is zero
+# 4. Keys of the records: TLSTREE, RFC 9189 A.1.1
+subtest 'TLSTREE' => sub {
+    plan(14);
+    my $root = '00112233445566778899aabbcceeff0a' . '112233445566778899aabbcceeff0a00';
+    my $level_1 = 'f35589f09bf801b1ca114273b95fd6c1392e78f9fb814da05a7cca089ec86542';
+    my $level_2 = '5137d5c4a6e6be42c440d10a95eea07f089e740d3890eb52652c0cb93f207bb4';
+    # [ cipher, sequence number, keys of the levels 1, 2 and 3 ]
+    # The numbers are on both sides of every change of the keys
+    my @tests = (
+        [ 'magma', '0000000000000000', # 0
+          $level_1, $level_2,
+          '19a76ed30f4d6d1f5b7263ec491ad83817c0b57d8a0356127140fb4f7425494d' ],
+        [ 'magma', '0000000000000fff', # 4095
+          $level_1, $level_2,
+          '19a76ed30f4d6d1f5b7263ec491ad83817c0b57d8a0356127140fb4f7425494d' ],
+        [ 'magma', '0000000000001000', # 4096
+          $level_1, $level_2,
+          'fb30ee53cfcf89d748fc0c72ef160b8b53cbbbfd031282b026214ab2e07758ff' ],
+        [ 'magma', '0000000001ffffff', # 33554431
+          $level_1, $level_2,
+          'b85b36dc2282326bc035c572dc93f18d83aa0174f394209a513bb374dc0935ae' ],
+        [ 'magma', '0000000002000000', # 33554432
+          $level_1, '3fea5938da2bf8ddc47ec1dc556189667902be420df4c37daf21753bcb1dc7f3',
+          '0fd7c09efdf8e81573eeccf86e4b95e3af7f34dab1177cfd7db97b6da906408a' ],
+        [ 'magma', '0000003fffffffff', # 274877906943
+          $level_1, 'abf3a537983a1b9840066de68a49bf25977ee5c3f52d333e3c220f1d15c50893',
+          '480f9972baf25d4c369a96af91bca4553f79d8f0c5618b19fd44cfdc57fa3733' ],
+        [ 'magma', '0000004000000000', # 274877906944
+          '15600d9e8fa68554cf152dc74fbc425117b03e0976bb28ea9824c3b70f28cbd8',
+          '6cc28eb0932472125c7ad3f80973b3c8c4137da573bc171a24edd4a371f1f873',
+          '2528c1c6a8f0927bf2be27bb78d27f2146d65593b0c7173a06cb9d88df923265' ],
+        [ 'kuznyechik', '0000000000000000', # 0
+          $level_1, $level_2,
+          '19a76ed30f4d6d1f5b7263ec491ad83817c0b57d8a0356127140fb4f7425494d' ],
+        [ 'kuznyechik', '000000000000003f', # 63
+          $level_1, $level_2,
+          '19a76ed30f4d6d1f5b7263ec491ad83817c0b57d8a0356127140fb4f7425494d' ],
+        [ 'kuznyechik', '0000000000000040', # 64
+          $level_1, $level_2,
+          'aebe1ef418713bf044b9fcd9e572d437fb38b5d829567a6f7918396d9f4e096b' ],
+        [ 'kuznyechik', '000000000007ffff', # 524287
+          $level_1, $level_2,
+          '6f18d4003ea2cb30f5fec193a234f07d7c4394987f50758de22b220d8a105106' ],
+        [ 'kuznyechik', '0000000000080000', # 524288
+          $level_1, 'f659eb85eebd2a8dcc1bb3f7c60057ff6d33b60f7465dd42b5112cf3a6b1ab66',
+          'e54b16415b3b663e780b062d24f736c4495463c3a891e1fa46f7ae99fff9f378' ],
+        [ 'kuznyechik', '00000000ffffffff', # 4294967295
+          $level_1, 'f4bc101abb68862a8ce31ea00ddfa7feb82910f124f4b1e29ea83be006c2268d',
+          'cf600904c71e7b88a49ac8e245774b3dbeedfb81de9a0e2f4e46c35607bc2f04' ],
+        [ 'kuznyechik', '0000000100000000', # 4294967296
+          '55cc95e0d1fb5485af8ef69acd72b232797cd2e85d86cdfd1de55bd1fa143778',
+          '721691e101c42896a640ae183fbb445b76379c57e1fd8a7d49a623e4238c0e1d',
+          '16180b24645400b836143837d86aac93952ae3eb8244d5ec2ab02cff30781138' ],
+    );
+    foreach my $test (@tests) {
+        my ($cipher, $seq, @keys) = @$test;
+        is([ tlstree("$cipher-ctr-omac", $root, $seq) ], \@keys, "RFC 9189 A.1.1: $cipher, record 0x$seq");
+    }
+};
+
+# 5. TLS 1.2 records: RFC 9189 A.1.2 and A.2.1, all the data is zero
 subtest 'TLS records' => sub {
     plan(3 * 6 + 5);
     my $enc_0 = '58afbe9a4c3198aaabaa2692c419f1797c9b92deb3cc7446b363577113f0fb56';
@@ -244,7 +349,7 @@ subtest 'TLS records' => sub {
     is(unpack("H*", substr($out, -8)), '1fad834596968447', "RFC 9189 A.2.1: CNT_IMIT, record 1, end");
 };
 
-# 5. Key agreement: VKO of RFC 7836 and KEG of RFC 9189
+# 6. Key agreement: VKO of RFC 7836 and KEG of RFC 9189
 # HASH(r_c | r_s) of the handshakes in RFC 9189 A.1.3
 my $keg_ukm = 'c3ef0428d4b7a1f4c5025f2e65dd2b2ea583aeefdb67c7f4214a6a298e99e325';
 my %server_key = (
@@ -344,7 +449,7 @@ rXFkaqDJUv30ESBlSIE+ufdUoQ==
     }
 };
 
-# 6. Key transport: the server side of ClientKeyExchange in RFC 9189
+# 7. Key transport: the server side of ClientKeyExchange in RFC 9189
 subtest 'key transport' => sub {
     plan(3);
     my $pms = 'a5576ce7924a24f58113808dbd9ef856f5bdc3b183ce5dadca36a53aa077651d';
@@ -385,7 +490,83 @@ subtest 'key transport' => sub {
         'ce0dd6b6704212152be4695a7e89f64c8929a40dbf0a5a55c2ce002b06bab62f', "RFC 9189 A.2.2: premaster secret, GOST 28147-89");
 };
 
-# 9. Signatures: RFC 9215 appendix D, RFC 4491 4.2 and RFC 7091 7
+# The client side of the key transport, step by step: the command makes a
+# random ephemeral key, so the whole message cannot be compared
+subtest 'key export' => sub {
+    plan(2 + 4 + 2 * 2);
+
+    # KDF_TREE_GOSTR3411_2012_256 with R = 1 and L = 512, the last step of KEG_256
+    # [ name, key, label, seed, output ]
+    foreach my $test ([ 'RFC 7836 B.10', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+                        '26bdb878', 'af21434145656378',
+                        '22b6837845c6bef65ea71672b265831086d3c76aebe6dae91cad51d83f79d16b' .
+                        '074c9330599d7f8d712fca54392f4ddde93751206b3584c8f43f9e6dc51531f9' ],
+                      [ 'RFC 9189 A.1.3.1, export keys', '1e585490e865ffd18f18d7c0a04d0ee84f1a5d797cefada01b1e3b7fdb90e029',
+                        unpack("H*", 'kdf tree'), substr($keg_ukm, 32, 16),
+                        '2d8ba8c84cb232ff41f10c3ad924134223254f71e5696d3d29c3e4c9daa6b293' .
+                        '849eb6340bffae6928a3c3e4ff92eccb1e8f0cf7a188368e6b748e52ea378b0c' ]) {
+        my ($name, $key, $label, $seed, $expected) = @$test;
+        my $out = '';
+        foreach my $i (1, 2) {
+            write_file("$tmp.dat", pack("CH*", $i, $label . '00' . $seed . '0200'));
+            $out .= unpack("H*", `@{[hmac_cmd('md_gost12_256', $key)]}`);
+        }
+        is($out, $expected, "$name: KDF_TREE_GOSTR3411_2012_256");
+    }
+
+    # KExp15, RFC 9189 8.2.1: the MAC of IV | S, then S | MAC is encrypted
+    my $pms = 'a5576ce7924a24f58113808dbd9ef856f5bdc3b183ce5dadca36a53aa077651d';
+    my $mac_key = '08090a0b0c0d0e0f0001020304050607101112131415161718191a1b1c1d1e1f';
+    my $enc_key = '202122232425262728292a2b2c2d2e2f38393a3b3c3d3e3f3031323334353637';
+    # [ name, cipher, key to export, K_Exp_MAC, K_Exp_ENC, IV, output ]
+    foreach my $test ([ 'R 1323565.1.017-2018 B.1', 'magma', $kuznyechik_key, $mac_key, $enc_key, '67bed654',
+                        'cfd5a12d5b81b6e1e99c916d07900c6ac12703fb3abded55567bf3742c899c75' .
+                        '5dafe7b42e3a8bd9' ],
+                      [ 'R 1323565.1.017-2018 B.2', 'kuznyechik', $kuznyechik_key, $mac_key, $enc_key, '0909472dd9f26be8',
+                        'e36184e84e8d736ff36cc2e5ae065dc656b23c20f549b02fdff88e1f3f30d8c2' .
+                        '9a53f3ca554dbad80de152b9a4625b32' ],
+                      [ 'RFC 9189 A.1.3.1', 'magma', $pms,
+                        '2d8ba8c84cb232ff41f10c3ad924134223254f71e5696d3d29c3e4c9daa6b293',
+                        '849eb6340bffae6928a3c3e4ff92eccb1e8f0cf7a188368e6b748e52ea378b0c',
+                        substr($keg_ukm, 48, 8),
+                        'd7f0f0422367867b25fa4233a954f58bde92e9c9bbfb8816c99f15e6398722a0' .
+                        'b2b7bfe8493e9a5c' ],
+                      [ 'RFC 9189 A.1.3.2', 'kuznyechik', $pms,
+                        '7dac56e48a4dc170faa8fcbae20db845450cccc4c6328bdc8d01157cefa2a5f1',
+                        '1f1cbad8866166f01ffaab0152e24bf4609d5f46a5c899c787900d08b9fcad24',
+                        substr($keg_ukm, 48, 16),
+                        '250d1b67a270ab04d3f65418e1d380b4cb945f0a3dca51500cf3a1bef37f76c0' .
+                        '7341a9839ccf6cba7189da61eb67176c' ]) {
+        my ($name, $cipher, $secret, $k_mac, $k_enc, $iv, $expected) = @$test;
+        write_file("$tmp.dat", pack("H*", $iv . $secret));
+        my $mac = `@{[mac_cmd("$cipher-mac", $k_mac)]}`;
+        write_file("$tmp.dat", pack("H*", $secret) . $mac);
+        is_output(enc_cmd("$cipher-ctr", $k_enc, $iv), $expected, "$name: KExp15, $cipher");
+    }
+
+    # KExp28147, RFC 9189 8.2.2. The IV of the MAC goes into the first block
+    # of the data, and CBC of one block with the zero IV stands for ECB
+    # K_EXP in A.2.2 is the result of VKO, before the last step of KEG_28147
+    # [ name, K, IV, key to export, CEK_MAC, CEK_ENC ]
+    foreach my $test ([ 'RFC 7836 B.11', 'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9',
+                        'af21434145656378', '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f',
+                        'be33f052', 'd15547f8ee85121bc87d4b1027d26027ecc071bba6e72f3fec6f620f56834c5a' ],
+                      [ 'RFC 9189 A.2.2', cp_divers('3fd999d1684a15cc9bdd5a35067af69817150022e09554ac791a60f161f55349', 'fbf39d10e800af70'),
+                        'fbf39d10e800af70', 'ce0dd6b6704212152be4695a7e89f64c8929a40dbf0a5a55c2ce002b06bab62f',
+                        '4c933657', 'd622d167a5642e29525a295cb9f28f96f28b0efaa7d3a2bee149b01178c2dfd5' ]) {
+        my ($name, $key, $iv, $secret, $mac, $encrypted) = @$test;
+        write_file("$tmp.dat", pack("H*", $secret) ^ pack("H*", $iv . '00' x 24));
+        is_output(mac_cmd('gost-mac-12', $key), $mac, "$name: KExp28147, CEK_MAC");
+        my $out = '';
+        foreach my $block (unpack("(H16)4", pack("H*", $secret))) {
+            write_file("$tmp.dat", pack("H*", $block));
+            $out .= unpack("H*", `@{[enc_cmd('gost89-cbc', $key, '0' x 16)]}`);
+        }
+        is($out, $encrypted, "$name: KExp28147, CEK_ENC");
+    }
+};
+
+# 8. Signatures: RFC 9215 appendix D, RFC 4491 4.2 and RFC 7091 7
 subtest 'signatures' => sub {
     # [ section, certificate request, certificate, CRL ]
     my @x509 = (
@@ -513,22 +694,11 @@ vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
     like_output($cmd, qr/Verification Failure/, "RFC 7091 7.3: changed signature is rejected");
 };
 
-# 7. RFC 9189: the secrets and the first records of the handshakes
+# 9. RFC 9189: the secrets and the first records of the handshakes
 sub prf_cmd {
     my ($secret, $label, $seed, $len) = @_;
     return "$openssl_bin pkeyutl -kdf TLS1-PRF -kdflen $len -pkeyopt md:md_gost12_256" .
         " -pkeyopt hexsecret:$secret -pkeyopt hexseed:" . unpack("H*", $label) . $seed;
-}
-
-# TLSTREE, RFC 9189 8.1: for the first records all the seeds are zero
-sub tlstree_0 {
-    my ($key) = @_;
-    foreach my $level (1 .. 3) {
-        # KDF_GOSTR3411_2012_256(key, label, seed)
-        write_file("$tmp.dat", "\x01level$level\0" . "\0" x 8 . "\x01\x00");
-        $key = unpack("H*", `@{[hmac_cmd('md_gost12_256', $key)]}`);
-    }
-    return $key;
 }
 
 subtest 'TLS 1.2 handshakes' => sub {
@@ -695,7 +865,8 @@ subtest 'TLS 1.2 handshakes' => sub {
                 next;
             }
 
-            ($mac_key, $enc_key) = (tlstree_0($mac_key), tlstree_0($enc_key));
+            # one key for all these records
+            ($mac_key, $enc_key) = map { (tlstree("$cipher-ctr-omac", $_, '0' x 16))[2] } ($mac_key, $enc_key);
             foreach my $seq (0 .. $#records) {
                 my ($type, $data, $fragment) = @{$records[$seq]};
                 write_file("$tmp.dat", pack("NN CCCn H*", 0, $seq, $type, 3, 3, length($data) / 2, $data));
@@ -735,7 +906,7 @@ KSck6A==
         qr/Verified Successfully/, "RFC 9189 A.1.3.2: CertificateVerify");
 };
 
-# 8. RFC 9367: the key schedule of TLS 1.3, see test_tls13_records.c for the records
+# 10. RFC 9367: the key schedule of TLS 1.3, see test_tls13_records.c for the records
 subtest 'TLS 1.3 handshakes' => sub {
     my @tests = (
         {
@@ -856,6 +1027,16 @@ Gi60FvkWcp1875y9gzSYkwSvrg==
                 [ 'client_write_iv_ap', 'expand', 'CATS', 'iv', '',
                   '310957ef71314433f576cc9b00ad9354' ],
             ],
+            # TLSTREE: root key, sequence number, key of the record
+            suite => 'kuznyechik-mgm-s',
+            record_keys => [
+                [ 'server_write_key_hs', '0000000000000000', '56ee1813727249c9dcdf3513787edb93df62c61ee7b126c50f26c0aaafae00e1' ],
+                [ 'server_write_key_ap', '0000000000000000', 'c8fc93d7c586f2b0a3101baa6a979e4e3886706551e81187e97880409c7e8ee9' ],
+                [ 'server_write_key_ap', '0000000000000008', 'd3cd87d5687407823978344c06b928a85898b739a31d3de5ff2b788ef39196ed' ],
+                [ 'client_write_key_hs', '0000000000000000', 'e1c59b4169d896107f78456893a3751e1573543dad8cb74069e6814a513bbb1c' ],
+                [ 'client_write_key_ap', '0000000000000000', 'd49a571549e748949fa24b8834232ca875d37a26c4bb5c62a261dab372650526' ],
+                [ 'client_write_key_ap', '0000000000000008', 'b82d7825d15fae18a7013228b31cb0c59752c6409c5f7899ecc6950f7463c090' ],
+            ],
         },
         {
             name => 'A.2', # external PSK and ECDHE with GC256B, Magma, HelloRetryRequest
@@ -971,9 +1152,18 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
                 [ 'client_write_iv_ap', 'expand', 'CATS', 'iv', '',
                   '18fb038dbf7241e6' ],
             ],
+            # TLSTREE: root key, sequence number, key of the record
+            suite => 'magma-mgm-l',
+            record_keys => [
+                [ 'server_write_key_hs', '0000000000000000', '3c7df35eacf4fe71ea6adce0dc445dd3a929efcd083f182fbd5142ba686d3884' ],
+                [ 'server_write_key_ap', '0000000000000000', '7bb881553598def534fcaf9b77a3355bc3bca3874d6740f6cbf5c1b6d35c65ed' ],
+                [ 'server_write_key_ap', '0000000000000080', '93d5d6e1036fdfb3efbf31e6da5eece685171c977ff9cd6c3a3f67c0224ab6eb' ],
+                [ 'client_write_key_hs', '0000000000000000', 'bd009ffc04a0529e6078eba5a07ade74937ff3a1ab75f7ae05190478519b6df3' ],
+                [ 'client_write_key_ap', '0000000000000000', '862a74180b4ae4c2d15f4a62ed8a4a75b08d72b046afdecb3a8ef0c267f456bd' ],
+            ],
         },
     );
-    plan(2 * 2 + 4 + 5 + 21 + 25 + 1);
+    plan(2 * 2 + 4 + 5 + 21 + 25 + 6 + 5 + 2);
 
     my $kdf = "$openssl_bin kdf -binary -kdfopt digest:md_gost12_256";
     foreach my $test (@tests) {
@@ -1031,6 +1221,11 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
             is_output($cmd, $expected, "$name: $what");
             $value{$what} = $expected;
         }
+
+        foreach my $record (@{$test->{record_keys}}) {
+            my ($root, $seq, $key) = @$record;
+            is((tlstree($test->{suite}, $value{$root}, $seq))[2], $key, "$name: TLSTREE($root, 0x$seq)");
+        }
     }
 
     # CertificateVerify of the server, the bytes are reversed as in TLS 1.2
@@ -1052,5 +1247,7 @@ cd0V75ozIBuXkEpc+myTHFRz3AxaXy+7LlDPWHrifE2OUuuAGJ3Qiw==
     write_file("$tmp.sig", scalar(reverse(substr(pack("H*", $a1{messages}{CV}), 8))));
     like_output("$openssl_bin pkeyutl -verify -pubin -inkey $tmp.pub -sigfile $tmp.sig -in $tmp.dat",
         qr/Verified Successfully/, "RFC 9367 A.1: CertificateVerify");
+    like_output("$openssl_bin verify -no_check_time -check_ss_sig -CAfile $tmp.crt $tmp.crt",
+        qr/: OK$/m, "RFC 9367 A.1: self-signed certificate of the server");
 };
 unlink map { "$tmp$_" } qw(.cnf .dat .prv .pub .sig .req .crt .crl -A.prv -A.pub -B.prv -B.pub);

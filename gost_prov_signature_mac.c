@@ -98,6 +98,8 @@ static void *sig_mac_dupctx(void *vsigctx)
     }
 
     dst->mac_size = src->mac_size;
+    /* the one-shot sign sets the key again */
+    memcpy(dst->key, src->key, sizeof(dst->key));
 
     return dst;
 }

@@ -180,15 +180,11 @@ if (NOT MSVC)
     endif()
 endif()
 
-# MGM in the engine does not depend on the patches of OpenSSL
-if(TLS13_PATCHED_OPENSSL)
-  add_integration_test(NAME test_mgm ${WITH_ENGINE} ${WITH_PROVIDER})
-  add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
-else()
-  add_integration_test(NAME test_mgm ${WITH_ENGINE})
-  add_integration_test(NAME test_tls13_records ${WITH_ENGINE})
-endif()
+# MGM does not depend on the patches of OpenSSL
+add_integration_test(NAME test_mgm ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
 
+# libssl has the GOST cipher suites of TLS 1.3 only with the patch
 if(TLS13_PATCHED_OPENSSL)
   add_integration_test(NAME test_tls13handshake ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
 endif()
@@ -213,14 +209,20 @@ if(NOT SKIP_PERL_TESTS)
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
     find_program(HAVE_PROVE NAMES prove)
     if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
+      # The scripts use the same names of temporary files for the engine and for
+      # the provider. They have different directories, to run at the same time.
       if (GOST_BUILD_ENGINE)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         add_test(NAME engine
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine)
+            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         set_tests_properties(engine PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
       endif()
       if (GOST_BUILD_PROVIDER)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         add_test(NAME provider
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider)
+            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         set_tests_properties(provider PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
       endif()
     else()

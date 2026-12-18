@@ -1,6 +1,7 @@
 /*
  * Test the protected records of TLS 1.3 with the GOST cipher suites: the
- * control examples of RFC 9367, Appendix A (MGM with the TLSTREE keys).
+ * control examples of RFC 9367, Appendix A (MGM with the TLSTREE keys), and
+ * the numbers of the records where each suite changes the key.
  *
  * Contents licensed under the terms of the OpenSSL license
  * See https://www.openssl.org/source/license.html for details
@@ -13,6 +14,8 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/params.h>
+#include <openssl/provider.h>
 
 #include "gost_gost2015.h"
 #include "gost_lcl.h"
@@ -35,6 +38,14 @@ static const struct suite kuznyechik_mgm_s = {
 /* TLS_GOSTR341112_256_WITH_MAGMA_MGM_L */
 static const struct suite magma_mgm_l = {
     SN_magma_mgm, "light", 8, 8
+};
+
+/* The other two suites are not in the examples of RFC 9367 */
+static const struct suite kuznyechik_mgm_l = {
+    SN_kuznyechik_mgm, "light", 16, 16
+};
+static const struct suite magma_mgm_s = {
+    SN_magma_mgm, "strong", 8, 8
 };
 
 /* The keys before TLSTREE: server_write_key, client_write_key */
@@ -478,9 +489,122 @@ static const struct record {
     },
 };
 
+/*
+ * TLSTREE(K_root, i) for the last record with a key and the first one with the
+ * next, at each of the three levels. The values are not from the RFC: they
+ * were calculated apart from this code, from the formula and the constants of
+ * RFC 9367, 4.1.2. That calculation gives all the keys of its Appendix A (two
+ * of them have the label of the other direction there).
+ */
+static const char key_changes_root[] =
+    "00112233445566778899aabbccddeeff0123456789abcdeffedcba9876543210";
+static const struct key_change {
+    const struct suite *suite;
+    const char *seqnum;
+    const char *key;
+} key_changes[] = {
+    /* TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_L */
+    { &kuznyechik_mgm_l, "0000000000000000",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &kuznyechik_mgm_l, "0000000000001fff",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &kuznyechik_mgm_l, "0000000000002000",
+      "a89690e92671a21d9e0e29c1cef7ab8cc6e585963a83143f1783a4c1643a6e14" },
+    { &kuznyechik_mgm_l, "0000000fffffffff",
+      "0e1db3f2fcfd375dd0fad3cb55e0b3fbfb986262c5ea38352826bc8a8dd22d6f" },
+    { &kuznyechik_mgm_l, "0000001000000000",
+      "3b11618571aaa713a852e6c21906deb6827ad32ce206df0663e736a3d68da526" },
+    { &kuznyechik_mgm_l, "07ffffffffffffff",
+      "e0d82bb841e2350661aa47d7b78faea26ceffa5433c2750ee4178f5928b09c9d" },
+    { &kuznyechik_mgm_l, "0800000000000000",
+      "4ec7a52b3d8ae1e6a3ba8331414a8411fb0a0db91d012c322d88ba73d98207f6" },
+    /* TLS_GOSTR341112_256_WITH_MAGMA_MGM_L */
+    { &magma_mgm_l, "0000000000000000",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &magma_mgm_l, "000000000000007f",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &magma_mgm_l, "0000000000000080",
+      "2f58adb7295ca9bbacf59bae145d1ad4b1be8a32a2d41e8d3eb68ab169a6c340" },
+    { &magma_mgm_l, "000000003fffffff",
+      "203d5221b61e16be0f11875ce7830dfc264a7691f3e6ad615b4d73482caf3560" },
+    { &magma_mgm_l, "0000000040000000",
+      "4093d221e214a555a3c2e4744537eeeb5f6c7b91f40ce915cfdd84abe7d6537e" },
+    { &magma_mgm_l, "001fffffffffffff",
+      "94f53e8ed16aef2a1b11889fb484321204c6dac230af9f8b8594c928c4f599e4" },
+    { &magma_mgm_l, "0020000000000000",
+      "c245ffc6b1966fc537c91705f4e20f2d7af89efd9ee17f2273aaa3e7c22c944d" },
+    /* TLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_S */
+    { &kuznyechik_mgm_s, "0000000000000000",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &kuznyechik_mgm_s, "0000000000000007",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &kuznyechik_mgm_s, "0000000000000008",
+      "20d154ffd3d31a894404043ccbe84398722b25bfda428f203318b64b0ceeebe5" },
+    { &kuznyechik_mgm_s, "000000000000ffff",
+      "502fc8c90b3fe24ff858978b1d0a510b8fa306e6c593826167880f97ad39ee77" },
+    { &kuznyechik_mgm_s, "0000000000010000",
+      "629de78369ecfb7d260035f9a5f7897cd66adbe8fea38b589c603e048aa27378" },
+    { &kuznyechik_mgm_s, "000000001fffffff",
+      "f077b572d27d269a5fa17e40aa51f485814dd8d2301444b36d527b87a916572b" },
+    { &kuznyechik_mgm_s, "0000000020000000",
+      "2e060cb7a6fbf1e944e50f3e387120215d8c651bf9ba2392482d38ca549fe653" },
+    /* TLS_GOSTR341112_256_WITH_MAGMA_MGM_S */
+    { &magma_mgm_s, "0000000000000000",
+      "aaf7f50df674cf053c9d26d916fbda50ade99d0266dc9641c95062ec60689139" },
+    { &magma_mgm_s, "0000000000000001",
+      "6045083d7d19b7faa34c050cb43940ec6e9fdc7e7489183053d137644a65a829" },
+    { &magma_mgm_s, "0000000000001fff",
+      "6d3638b862e1abb4fe5629493d4720da999a92c11e938a7eef2f40a334099ba7" },
+    { &magma_mgm_s, "0000000000002000",
+      "566e8141b0634f7e8815cd656509e6b6391028bc87a0b3008e35bbbc8997656a" },
+    { &magma_mgm_s, "0000000003ffffff",
+      "e29d4d1e5acebb7fd913c31117be56e4cc0bc346aa220028ca15e565d70d7613" },
+    { &magma_mgm_s, "0000000004000000",
+      "bd2218350ea647e7e5555aa4e217ebc2d2c469a2be4a9c53c2b6ae0682237f41" },
+};
+
 static int hex(unsigned char *buf, size_t max, size_t *len, const char *str)
 {
     return OPENSSL_hexstr2buf_ex(buf, max, len, str, '\0') == 1;
+}
+
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/*
+ * Set the constants of TLSTREE, and the number of the record: with the
+ * parameters of the provider, which need no patch of OpenSSL, or with the
+ * ctrls of the engine
+ */
+static int set_tlstree(EVP_CIPHER_CTX *ctx, const char *mode,
+                       const unsigned char *seqnum)
+{
+    if (provider) {
+        OSSL_PARAM params[2];
+
+        params[1] = OSSL_PARAM_construct_end();
+        if (mode != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree_mode",
+                                                          (void *)mode,
+                                                          strlen(mode));
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        /* after the mode, as libssl does */
+        if (seqnum != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree",
+                                                          (void *)seqnum, 0);
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        return 1;
+    }
+    return (mode == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0,
+                                   (void *)mode) > 0)
+        && (seqnum == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0,
+                                   (void *)seqnum) > 0);
 }
 
 static int set_key(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
@@ -496,9 +620,7 @@ static int set_key(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
         && EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, enc) > 0
         && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, (int)len, NULL) > 0
         && EVP_CipherInit_ex(ctx, NULL, NULL, key, nonce, enc) > 0
-        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0,
-                               (void *)r->suite->tlstree_mode) > 0
-        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0, seqnum) > 0;
+        && set_tlstree(ctx, r->suite->tlstree_mode, seqnum);
 }
 
 static int test_record(const EVP_CIPHER *cipher, const struct record *r)
@@ -578,12 +700,93 @@ end:
     return ret;
 }
 
+static int seal(EVP_CIPHER_CTX *ctx, size_t tag_len, unsigned char *out)
+{
+    static const unsigned char header[5] = { 0x17, 0x03, 0x03, 0x00, 0x40 };
+    static const unsigned char plain[48] = { 0 };
+    int outl;
+
+    return EVP_CipherUpdate(ctx, NULL, &outl, header, sizeof(header)) > 0
+        && EVP_CipherUpdate(ctx, out, &outl, plain, sizeof(plain)) > 0
+        && outl == sizeof(plain)
+        && EVP_CipherFinal_ex(ctx, out + sizeof(plain), &outl) > 0
+        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, (int)tag_len,
+                               out + sizeof(plain)) > 0;
+}
+
+/*
+ * A record with TLSTREE must be the same as with the expected key without it.
+ * The context is one for all the records of a suite, as in a connection.
+ */
+static int test_key_changes(const EVP_CIPHER *cipher, const struct suite *suite)
+{
+    static const unsigned char nonce[16] = { 1, 2, 3 };
+    EVP_CIPHER_CTX *tree = EVP_CIPHER_CTX_new(), *ctx = EVP_CIPHER_CTX_new();
+    unsigned char root[32], key[32], seqnum[8], out[64], expected[64];
+    const size_t n = sizeof(key_changes) / sizeof(key_changes[0]);
+    const struct key_change *first = NULL, *k;
+    size_t i, len, count = 0;
+    int ret = 0;
+
+    printf("Key changes, %s, %s: ", suite->cipher, suite->tlstree_mode);
+    if (tree == NULL || ctx == NULL
+        || !hex(root, sizeof(root), &len, key_changes_root)
+        || EVP_CipherInit_ex(tree, cipher, NULL, NULL, NULL, 1) <= 0
+        || EVP_CIPHER_CTX_ctrl(tree, EVP_CTRL_AEAD_SET_IVLEN,
+                               (int)suite->nonce_len, NULL) <= 0
+        || EVP_CipherInit_ex(tree, NULL, NULL, root, nonce, 1) <= 0
+        || !set_tlstree(tree, suite->tlstree_mode, NULL))
+        goto end;
+
+    /* In the end return to the first record */
+    for (i = 0; i <= n; i++) {
+        k = i < n ? &key_changes[i] : first;
+        if (k == NULL || k->suite != suite)
+            continue;
+        if (first == NULL)
+            first = k;
+        memset(out, 0, sizeof(out));
+        memset(expected, 0, sizeof(expected));
+        if (!hex(seqnum, sizeof(seqnum), &len, k->seqnum)
+            || !hex(key, sizeof(key), &len, k->key)
+            || EVP_CipherInit_ex(tree, NULL, NULL, NULL, nonce, 1) <= 0
+            || !set_tlstree(tree, NULL, seqnum)
+            || !seal(tree, suite->tag_len, out)
+            || EVP_CIPHER_CTX_reset(ctx) <= 0
+            || EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, 1) <= 0
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                                   (int)suite->nonce_len, NULL) <= 0
+            || EVP_CipherInit_ex(ctx, NULL, NULL, key, nonce, 1) <= 0
+            || !seal(ctx, suite->tag_len, expected)
+            || memcmp(out, expected, sizeof(out)) != 0) {
+            printf("record %s: ", k->seqnum);
+            goto end;
+        }
+        count++;
+    }
+    ret = count > 1;
+
+end:
+    printf("%s\n", ret ? "passed" : "FAILED");
+    if (ret)
+        ERR_clear_error();
+    else
+        ERR_print_errors_fp(stdout);
+    EVP_CIPHER_CTX_free(tree);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
 int main(void)
 {
+    static const struct suite *const suites[] = {
+        &kuznyechik_mgm_l, &magma_mgm_l, &kuznyechik_mgm_s, &magma_mgm_s
+    };
     size_t i;
     int failed = 0;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     for (i = 0; i < sizeof(records) / sizeof(records[0]); i++) {
         const char *name = records[i].suite->cipher;
@@ -597,6 +800,15 @@ int main(void)
             return 1;
         }
         if (!test_record(cipher, &records[i]))
+            failed++;
+        EVP_CIPHER_free(fetched);
+    }
+
+    for (i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
+        const EVP_CIPHER *cipher = EVP_get_cipherbyname(suites[i]->cipher);
+        EVP_CIPHER *fetched = EVP_CIPHER_fetch(NULL, suites[i]->cipher, NULL);
+
+        if (!test_key_changes(cipher != NULL ? cipher : fetched, suites[i]))
             failed++;
         EVP_CIPHER_free(fetched);
     }

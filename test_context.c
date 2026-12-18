@@ -302,6 +302,65 @@ static int test_contexts_mac(const char *name)
     return ret;
 }
 
+/* MACs with the sign interface: a copy has the key and the data so far */
+static int test_contexts_sign_mac(const char *name)
+{
+    unsigned char K[32] = {1};
+    unsigned char pt[TEST_SIZE] = {1};
+    unsigned char b[EVP_MAX_MD_SIZE] = {0}; /* base output */
+    unsigned char c[EVP_MAX_MD_SIZE] = {0}; /* output of the copy */
+    size_t blen = sizeof(b), clen = sizeof(c);
+    const EVP_MD *type = EVP_get_digestbyname(name);
+    EVP_PKEY *pkey = NULL;
+    EVP_MD_CTX *ctx, *copy;
+    int ret = 0, test = 0;
+
+    printf(cBLUE "Mac via EVP_DigestSign test for %s" cNORM "\n", name);
+    T(ctx = EVP_MD_CTX_new());
+    if (type) {
+	T(pkey = EVP_PKEY_new_mac_key(EVP_MD_type(type), NULL, K, sizeof(K)));
+	T(EVP_DigestSignInit(ctx, NULL, type, NULL, pkey) > 0);
+    } else {
+	EVP_PKEY_CTX *pctx;
+	OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
+
+	params[0] = OSSL_PARAM_construct_octet_string("priv", K, sizeof(K));
+	T(pctx = EVP_PKEY_CTX_new_from_name(NULL, name, NULL));
+	T(EVP_PKEY_keygen_init(pctx) > 0);
+	T(EVP_PKEY_CTX_set_params(pctx, params) > 0);
+	T(EVP_PKEY_generate(pctx, &pkey) > 0);
+	EVP_PKEY_CTX_free(pctx);
+	T(EVP_DigestSignInit_ex(ctx, NULL, name, NULL, NULL, pkey, NULL) > 0);
+    }
+    EVP_PKEY_free(pkey);
+
+    /* The original context is not used after the copy, until the end */
+    T(copy = EVP_MD_CTX_new());
+    T(EVP_MD_CTX_copy_ex(copy, ctx));
+    T(EVP_DigestSign(copy, c, &clen, pt, sizeof(pt)) > 0);
+    EVP_MD_CTX_free(copy);
+
+    T(EVP_DigestSignUpdate(ctx, pt, STEP_SIZE) > 0);
+    T(copy = EVP_MD_CTX_new());
+    T(EVP_MD_CTX_copy_ex(copy, ctx));
+    T(EVP_DigestSignUpdate(ctx, pt + STEP_SIZE, sizeof(pt) - STEP_SIZE) > 0);
+    T(EVP_DigestSignFinal(ctx, b, &blen) > 0);
+    EVP_MD_CTX_free(ctx);
+    printf("  one-shot, copy: ");
+    TEST_ASSERT(clen != blen || memcmp(c, b, blen));
+    ret |= test;
+
+    clen = sizeof(c);
+    T(EVP_DigestSignUpdate(copy, pt + STEP_SIZE, sizeof(pt) - STEP_SIZE) > 0);
+    T(EVP_DigestSignFinal(copy, c, &clen) > 0);
+    EVP_MD_CTX_free(copy);
+    printf("  copy with data: ");
+    TEST_ASSERT(clen != blen || memcmp(c, b, blen));
+    ret |= test;
+
+    return ret;
+}
+
 static struct testcase_cipher {
     const char *name;
     int acpkm;
@@ -354,6 +413,10 @@ int main(int argc, char **argv)
         else
             ret |= test_contexts_digest(td->name);
     }
+    ret |= test_contexts_sign_mac(SN_id_Gost28147_89_MAC);
+    ret |= test_contexts_sign_mac(SN_gost_mac_12);
+    ret |= test_contexts_sign_mac(SN_magma_mac);
+    ret |= test_contexts_sign_mac(SN_grasshopper_mac);
 
     if (ret)
 	printf(cDRED "= Some tests FAILED!" cNORM "\n");

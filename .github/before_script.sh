@@ -14,6 +14,7 @@ fi
 git clone --depth 1 -b $OPENSSL_BRANCH https://github.com/openssl/openssl.git
 if [ "${PATCH_OPENSSL}" == "1" ]; then
     git apply patches/openssl-tls1.3.patch
+    git apply patches/openssl-tls1.3-sigalg-of-key-3.6.patch
     git apply patches/openssl-tls1.2.patch
     git apply patches/openssl-asn1_item_verify_ctx.patch
     git apply patches/openssl-x509_sig_info_init.patch
@@ -37,8 +38,10 @@ case "$OPENSSL_BRANCH" in
         git apply patches/openssl-asn1_item_verify-4.0.patch
         # Certificates signed with provider digests in libssl, fixed in 4.1
         git apply patches/openssl-x509_md_fetch-4.0.patch
-        # TLS 1.2 with the provider, script.sh enables its tests
+        # TLS 1.2 and 1.3 with the provider, script.sh enables their tests
         git apply patches/openssl-tls1.2-4.0.patch
+        git apply patches/openssl-tls1.3-4.0.patch
+        git apply patches/openssl-tls1.3-sigalg-of-key-4.0.patch
         ;;
 esac
 cd openssl
