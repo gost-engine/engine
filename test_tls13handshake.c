@@ -338,6 +338,71 @@ static void test_data(const char *suite)
     SSL_CTX_free(cctx);
 }
 
+/* The server asks for the certificate of the client after the handshake */
+static void test_post_handshake_auth(const char *suite,
+                                     const struct identity *sid,
+                                     const struct identity *cid)
+{
+    SSL_CTX *sctx = ctx_new(1, suite, "GC256A", sid, cid);
+    SSL_CTX *cctx = ctx_new(0, suite, "GC256A", cid, sid);
+    SSL *server, *client;
+
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_NONE, NULL);
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    connect_pair(sctx, cctx, &server, &client);
+    transfer(client, server, 2, 100);
+    transfer(server, client, 2, 100);
+    T(SSL_get0_peer_certificate(server) == NULL);
+
+    SSL_set_verify(server, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                   NULL);
+    T(SSL_verify_client_post_handshake(server) == 1);
+    T(SSL_do_handshake(server) == 1);
+    /* both process the messages of the other one when they read the data */
+    transfer(server, client, 1, 100);
+    transfer(client, server, 1, 100);
+    check_peer(server, cid);
+    transfer(server, client, 2, 100);
+
+    pair_free(server, client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+}
+
+/* The server does not know the CA of the client, or the client has no support */
+static void test_post_handshake_auth_refused(const char *suite)
+{
+    SSL_CTX *sctx = ctx_new(1, suite, "GC256A", &ids[0], &ids[1]);
+    SSL_CTX *cctx = ctx_new(0, suite, "GC256A", &ids[0], &ids[0]);
+    SSL *server, *client;
+    char buf[100] = { 0 };
+
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_NONE, NULL);
+    connect_pair(sctx, cctx, &server, &client);
+    SSL_set_verify(server, SSL_VERIFY_PEER, NULL);
+    ERR_clear_error();
+    T(SSL_verify_client_post_handshake(server) == 0);
+    T(ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_EXTENSION_NOT_RECEIVED);
+    pair_free(server, client);
+
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    connect_pair(sctx, cctx, &server, &client);
+    SSL_set_verify(server, SSL_VERIFY_PEER, NULL);
+    T(SSL_verify_client_post_handshake(server) == 1);
+    T(SSL_do_handshake(server) == 1);
+    transfer(server, client, 1, 100);
+    T(SSL_write(client, buf, sizeof(buf)) == sizeof(buf));
+    ERR_clear_error();
+    T(SSL_read(server, buf, sizeof(buf)) <= 0);
+    T(ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_CERTIFICATE_VERIFY_FAILED);
+    ERR_clear_error();
+    SSL_free(server);
+    SSL_free(client);
+
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+}
+
 static void test_resumption(const char *suite)
 {
     static const char early[] = "early data";
@@ -502,6 +567,11 @@ int main(void)
         printf("  data, KeyUpdate and exporter passed\n");
         test_resumption(suites[i]);
         printf("  resumption and early data passed\n");
+        for (k = 0; k < COUNT(ids); k++)
+            test_post_handshake_auth(suites[i], &ids[k],
+                                     &ids[(k + i + 1) % COUNT(ids)]);
+        test_post_handshake_auth_refused(suites[i]);
+        printf("  post-handshake authentication passed\n");
         test_changed_record(suites[i], 0);
         test_changed_record(suites[i], 50);
         printf("  changed records refused\n");

@@ -209,14 +209,20 @@ if(NOT SKIP_PERL_TESTS)
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
     find_program(HAVE_PROVE NAMES prove)
     if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
+      # The scripts use the same names of temporary files for the engine and for
+      # the provider. They have different directories, to run at the same time.
       if (GOST_BUILD_ENGINE)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         add_test(NAME engine
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine)
+            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         set_tests_properties(engine PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
       endif()
       if (GOST_BUILD_PROVIDER)
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         add_test(NAME provider
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider)
+            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         set_tests_properties(provider PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
       endif()
     else()

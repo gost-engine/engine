@@ -494,6 +494,40 @@ static void test_key_change(void)
     }
 }
 
+/*
+ * A context with a new key must not use the TLSTREE keys of the old one. The
+ * record has the same number, so only the key tells that they have changed.
+ */
+static void test_new_key(void)
+{
+    static const unsigned char iv1[16] = { 0x12, 0x34, 0xEF, 0xFF };
+    static const unsigned char iv2[16] = { 0x56, 0x78 };
+    static const unsigned char data[100] = { 0 };
+    unsigned char seq[8] = { 0, 0, 0, 0, 0, 0, 0, 5 };
+    unsigned char out[100], expected[100];
+    size_t i;
+
+    for (i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        EVP_CIPHER_CTX *fresh = cipher_new(changes[i].cipher, tlstree_root, iv2);
+        EVP_CIPHER_CTX *enc = cipher_new(changes[i].cipher, rfc_enc_key, iv1);
+
+        fprintf(stderr, "%s, a new key in the same context\n", changes[i].name);
+        cipher_set_record(fresh, seq, 0);
+        encrypt(fresh, expected, data, sizeof(data));
+
+        cipher_set_record(enc, seq, 0);
+        encrypt(enc, out, data, sizeof(data));
+        T(memcmp(out, expected, sizeof(out)) != 0);
+        T(EVP_EncryptInit_ex(enc, NULL, NULL, tlstree_root, iv2) > 0);
+        cipher_set_record(enc, seq, 0);
+        encrypt(enc, out, data, sizeof(data));
+        check("ENC", out, expected, sizeof(expected));
+
+        EVP_CIPHER_CTX_free(fresh);
+        EVP_CIPHER_CTX_free(enc);
+    }
+}
+
 static void test_all(int ctrl)
 {
     use_ctrl = ctrl;
@@ -501,6 +535,7 @@ static void test_all(int ctrl)
             ctrl ? "ctrl" : "parameter");
     test_records();
     test_key_change();
+    test_new_key();
 }
 #endif
 
