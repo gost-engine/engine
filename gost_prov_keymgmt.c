@@ -5,6 +5,14 @@
 
 #define PARAMSET_NID "paramset_nid"
 
+/*
+ * The name of the only signature scheme of TLS 1.3 that the key may be used
+ * with. It is added by the patches to OpenSSL, libssl checks it if it signs.
+ */
+#ifndef OSSL_PKEY_PARAM_TLS_SIGALG
+# define OSSL_PKEY_PARAM_TLS_SIGALG "tls-sigalg"
+#endif
+
 #define GOST_MAX(X, Y) ((X) > (Y) ? (X) : (Y))
 
 /*
@@ -356,6 +364,7 @@ static const OSSL_PARAM known_gettable_params[] = {
     OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),
     OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
     OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_TLS_SIGALG, NULL, 0),
     OSSL_PARAM_END
 };
 
@@ -455,6 +464,62 @@ static int get_default_digest_name(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
     return OSSL_PARAM_set_utf8_string(p, digest);
 }
 
+/*
+ * RFC 9367, 5.2: each signature scheme has its curve. The curves of RFC 4357
+ * have several identifiers. The name is empty for a curve without a scheme.
+ * The parameter is not set for the keys of GOST R 34.10-2001.
+ */
+static int get_tls_sigalg(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
+{
+    const char *name;
+
+    if ((key_data->type != NID_id_GostR3410_2012_256
+         && key_data->type != NID_id_GostR3410_2012_512)
+        || key_data->ec == NULL)
+        return 1;
+
+    switch (EC_GROUP_get_curve_name(EC_KEY_get0_group(key_data->ec))) {
+    case NID_id_tc26_gost_3410_2012_256_paramSetA:
+        name = "gostr34102012_256a";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetB:
+    case NID_id_GostR3410_2001_CryptoPro_A_ParamSet:
+    case NID_id_GostR3410_2001_CryptoPro_XchA_ParamSet:
+        name = "gostr34102012_256b";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetC:
+    case NID_id_GostR3410_2001_CryptoPro_B_ParamSet:
+        name = "gostr34102012_256c";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetD:
+    case NID_id_GostR3410_2001_CryptoPro_C_ParamSet:
+    case NID_id_GostR3410_2001_CryptoPro_XchB_ParamSet:
+        name = "gostr34102012_256d";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetA:
+        name = "gostr34102012_512a";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetB:
+        name = "gostr34102012_512b";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetC:
+        name = "gostr34102012_512c";
+        break;
+
+    default:
+        name = "";
+        break;
+    }
+
+    return OSSL_PARAM_set_utf8_string(p, name);
+}
+
 static int get_max_size(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
 {
     int max_signature_size =  gost_get_max_signature_size(key_data);
@@ -495,6 +560,10 @@ static int keymgmt_get_params(void *key, OSSL_PARAM params[])
 
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MANDATORY_DIGEST);
     if (p && !get_default_digest_name(key_data, p))
+        return 0;
+
+    p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_TLS_SIGALG);
+    if (p && !get_tls_sigalg(key_data, p))
         return 0;
 
     return 1;

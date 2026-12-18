@@ -25,7 +25,10 @@ my @tests = make_test_plan($config_dir);
 
 unless ($run_extended) {
     note("Set GOST_TEST_RUN_EXTENDED=1 to run all combinations in the test");
-    @tests = ($tests[rand @tests]) if @tests;
+    # one of the many combinations, and the short configs as a whole
+    my @short = grep { $_->{run_all} } @tests;
+    my @long = grep { !$_->{run_all} } @tests;
+    @tests = (@short, @long ? $long[rand @long] : ());
 }
 
 skip_all('No enabled test configs') unless @tests;
@@ -39,9 +42,9 @@ for my $t (@tests) {
         "-ciphersuites", $t->{ciphersuite},
         "-curves", $t->{curve},
         "-sigalgs", $t->{sigalg},
-        "-CAfile", $t->{ca},
         "-servername", $t->{servername}
     );
+    push @cmd, "-CAfile", $t->{ca} if $t->{ca};
 
     if ($t->{use_auth}) {
         push @cmd,
@@ -56,7 +59,14 @@ for my $t (@tests) {
 
     my ($status, $output, $rc, $success) = (ProcessInteractor::STATUS_OK, '', -1, 0);
     my $command = "HEAD / HTTP/1.1\r\nHost: $t->{servername}\r\n\r\n";
-    if (not $t->{use_auth} or $t->{expect_auth_success}) {
+    if ($t->{single_request}) {
+        # The verification of the certificate is not checked
+        ($output, $rc) = Utils::https_get($cmdline, $t->{servername});
+        $success = (($rc == 0)
+              and ($output =~ /^New, TLSv1\.3, Cipher is \Q$t->{ciphersuite}\E$/m)
+              and ($output =~ /HTTP\/1\.[01] \d{3}/m));
+    }
+    elsif (not $t->{use_auth} or $t->{expect_auth_success}) {
         ($status, $output, $rc) = run_sclient($cmdline, $command, 30, 0);
         $success = (($status == ProcessInteractor::STATUS_OK) and ($rc == 0));
     }
@@ -141,7 +151,7 @@ sub load_endpoint_tests {
 
     my $host = $conf->{host};
     my $servername = $conf->{servername} // $host;
-    my $ca_path = write_temp_file(join("\n", @{$conf->{ca}}),
+    my $ca_path = $conf->{ca} && write_temp_file(join("\n", @{$conf->{ca}}),
         '.pem', "tls13_" . $servername . "_ca_XXXX");
     my @users = @{$conf->{user} // []};
 
@@ -165,7 +175,7 @@ sub load_endpoint_tests {
         my @ciphersuites = @{$ep->{ciphersuites} // $conf->{ciphersuites}};
         my @curves = @{$ep->{curves} // $conf->{curves}};
         my @sigalgs = @{$ep->{sigalgs} // $conf->{sigalgs}};
-        my @supported_client_sigalgs = @{$ep->{supported_client_sigalgs} // $conf->{supported_client_sigalgs}};
+        my @supported_client_sigalgs = @{$ep->{supported_client_sigalgs} // $conf->{supported_client_sigalgs} // []};
 
         if ($join_sigalgs) {
             @sigalgs = (join(":", @sigalgs));
@@ -205,6 +215,8 @@ sub load_endpoint_tests {
                 sigalg => $sigalg,
                 servername => $servername,
                 ca => $ca_path,
+                run_all => $conf->{run_all},
+                single_request => $conf->{single_request},
                 cert => $user_cert,
                 key => $user_key,
                 use_auth => $auth,

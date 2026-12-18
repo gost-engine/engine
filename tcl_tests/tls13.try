@@ -180,9 +180,9 @@ foreach proto $proto_list {
 				} 0 [list 0 [string repeat "New, $expected_proto, Cipher is $raw_name\n" 2]]
 
 
-				# TODO: Fix the test below when the following bug is fixed:
-				# on client side it is possible to specify key with a paramset
-				# that does not match sigalg.
+				# A signature scheme is for one curve: the key of the server has
+				# a paramset that does not match the only one that the client has
+				# in its sigalgs, so there is nothing to sign with.
 
 				set mismatching_alg ""
 				foreach other_alg $full_alg_list {
@@ -211,7 +211,7 @@ foreach proto $proto_list {
 							{-Verify 3}] \
 						"GET /\n"]
 					list [lindex $list 2] [grep "^New," [lindex $list 0]]
-				} 0 [list 0 [string repeat "New, $expected_proto, Cipher is $raw_name\n" 2]]
+				} 0 [list 1 "New, (NONE), Cipher is (NONE)\n"]
 			}
 		}
 	}

@@ -12,6 +12,8 @@
 
 #include <openssl/engine.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
+#include <openssl/provider.h>
 #include <string.h>
 
 #include "gost_grasshopper_cipher.h"
@@ -260,6 +262,45 @@ static struct testcase {
     { 0 }
 };
 
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/*
+ * Set the constants of TLSTREE, and the number of the record: with the
+ * parameters of the provider, which need no patch of OpenSSL, or with the
+ * ctrls of the engine
+ */
+static int set_tlstree(EVP_CIPHER_CTX *ctx, const char *mode,
+                       const unsigned char *seqnum)
+{
+    if (provider) {
+        OSSL_PARAM params[2];
+
+        params[1] = OSSL_PARAM_construct_end();
+        if (mode != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree_mode",
+                                                          (void *)mode,
+                                                          strlen(mode));
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        /* after the mode, as libssl does */
+        if (seqnum != NULL) {
+            params[0] = OSSL_PARAM_construct_octet_string("tlstree",
+                                                          (void *)seqnum, 0);
+            if (EVP_CIPHER_CTX_set_params(ctx, params) <= 0)
+                return 0;
+        }
+        return 1;
+    }
+    return (mode == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0,
+                                   (void *)mode) > 0)
+        && (seqnum == NULL
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0,
+                                   (void *)seqnum) > 0);
+}
+
 static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned char *nonce, size_t nlen,
                       const unsigned char *aad, size_t alen, const unsigned char *ptext, size_t plen,
                       const unsigned char *exp_ctext, const unsigned char *exp_tag,
@@ -283,8 +324,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce);                    // Initialise key and IV
 
     if (seqnum && tlstree_mode) {
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0, (void *)tlstree_mode);
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0, (void *)seqnum);
+        OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
     }
 
     memset(c, 0, plen);
@@ -326,8 +366,7 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce);
 
     if (seqnum && tlstree_mode) {
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_TLSTREE_PARAMS, 0, (void *)tlstree_mode);
-        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_TLSTREE, 0, (void *)seqnum);
+        OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
     }
 
     memset(c, 0, plen);
@@ -370,6 +409,7 @@ int main(void)
     const struct testcase *t;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     for (t = testcases; t->sn; t++) {
         int small;

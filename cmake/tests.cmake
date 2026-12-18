@@ -180,15 +180,11 @@ if (NOT MSVC)
     endif()
 endif()
 
-# MGM in the engine does not depend on the patches of OpenSSL
-if(TLS13_PATCHED_OPENSSL)
-  add_integration_test(NAME test_mgm ${WITH_ENGINE} ${WITH_PROVIDER})
-  add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
-else()
-  add_integration_test(NAME test_mgm ${WITH_ENGINE})
-  add_integration_test(NAME test_tls13_records ${WITH_ENGINE})
-endif()
+# MGM does not depend on the patches of OpenSSL
+add_integration_test(NAME test_mgm ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
 
+# libssl has the GOST cipher suites of TLS 1.3 only with the patch
 if(TLS13_PATCHED_OPENSSL)
   add_integration_test(NAME test_tls13handshake ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
 endif()
