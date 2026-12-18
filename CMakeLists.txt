@@ -144,8 +144,9 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "MSVC")
 endif()
 
 if (ASAN)
-  message(STATUS "address sanitizer enabled")
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -g3 -fno-omit-frame-pointer")
+  message(STATUS "address and undefined behavior sanitizers enabled")
+  # without -fno-sanitize-recover undefined behavior is only printed and the tests pass
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address,undefined -fno-sanitize-recover=undefined -g3 -fno-omit-frame-pointer")
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
