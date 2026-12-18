@@ -46,7 +46,7 @@ if [ -z "${COVERITY_BUILD_ONLY-}" ]; then
         fi
         GOST_CPUCAP=$cap GOST_TEST_HW_EXPECT=$expect run_tests
     done
-    if [ -z "${ASAN-}" ] && [ -z "${GOST_SKIP_TCL_TESTS-}" ]; then
+    if [ -z "${GOST_SKIP_TCL_TESTS-}" ]; then
         make tcl_tests
     fi
 fi

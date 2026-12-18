@@ -12,7 +12,7 @@ my $target = $ARGV[0] // '';
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' - expected one of @valid_target");
 }
-plan(11);
+plan(12);
 use Cwd 'abs_path';
 
 my $openssl_bin = $ENV{OPENSSL_PROGRAM} || "openssl";
@@ -58,10 +58,22 @@ sub write_file {
     close $f;
 }
 
+# Runs the command and returns its output. The exit code is checked too: an
+# error after the output, such as a memory leak found by a sanitizer, changes
+# only the exit code. The last test looks at the list of these errors
+my @failed_commands;
+sub run {
+    my ($cmd, $expected_rc) = @_;
+    my $out = `$cmd`;
+    my $rc = $? & 127 ? "signal " . ($? & 127) : $? >> 8;
+    push @failed_commands, "exit code $rc: $cmd" if $rc ne ($expected_rc // 0);
+    return $out;
+}
+
 # Runs the command and compares its binary output with the hex value
 sub is_output {
     my ($cmd, $expected, $name) = @_;
-    my $out = unpack("H*", `$cmd`);
+    my $out = unpack("H*", run($cmd));
     unless (is($out, $expected, $name)) {
         diag("Command was: $cmd");
     }
@@ -69,8 +81,8 @@ sub is_output {
 
 # Runs the command and looks for the text in its output
 sub like_output {
-    my ($cmd, $expected, $name) = @_;
-    unless (like(`$cmd 2>&1`, $expected, $name)) {
+    my ($cmd, $expected, $name, $expected_rc) = @_;
+    unless (like(run("$cmd 2>&1", $expected_rc), $expected, $name)) {
         diag("Command was: $cmd");
     }
 }
@@ -104,7 +116,7 @@ sub hmac_cmd {
 sub kdf_gostr {
     my ($key, $label, $seed) = @_;
     write_file("$tmp.dat", "\x01$label\0$seed\x01\x00");
-    return unpack("H*", `@{[hmac_cmd('md_gost12_256', $key)]}`);
+    return unpack("H*", run(hmac_cmd('md_gost12_256', $key)));
 }
 
 # TLSTREE: the constants C_1, C_2, C_3 of RFC 9189 8.1 and RFC 9367 4.1.2
@@ -140,7 +152,7 @@ sub cp_divers {
             $sum[$n] = ($sum[$n] + $k[$j]) % 2 ** 32;
         }
         write_file("$tmp.dat", pack("H*", $key));
-        $key = unpack("H*", `@{[enc_cmd('gost89', $key, unpack("H*", pack("V2", @sum)))]}`);
+        $key = unpack("H*", run(enc_cmd('gost89', $key, unpack("H*", pack("V2", @sum)))));
     }
     return $key;
 }
@@ -328,7 +340,7 @@ subtest 'TLS records' => sub {
         my $iv = $cipher eq 'magma' ? sprintf("%08x", $seq) : sprintf("%016x", $seq);
         write_file("$tmp.dat", "\0" x $len . pack("H*", $mac));
         my $cmd = enc_cmd("$cipher-ctr-acpkm", $enc_key, $iv);
-        my $out = unpack("H*", `$cmd`);
+        my $out = unpack("H*", run($cmd));
         unless (is(substr($out, 0, length($start)), $start, "$name, start")
                 & is(substr($out, -length($end)), $end, "$name, end")) {
             diag("Command was: $cmd");
@@ -343,7 +355,7 @@ subtest 'TLS records' => sub {
     write_file("$tmp.dat", $rec0 . $rec1);
     is_output(mac_cmd('gost-mac-12', 'f' x 64), 'f7c38b8a', "RFC 9189 A.2.1: CNT_IMIT, record 1, MAC");
     write_file("$tmp.dat", "\0" x 7 . pack("H*", '300134a1') . "\0" x 2048 . pack("H*", 'f7c38b8a'));
-    my $out = `@{[enc_cmd('gost89-cnt-12', '0' x 64, '0' x 16)]}`;
+    my $out = run(enc_cmd('gost89-cnt-12', '0' x 64, '0' x 16));
     is(unpack("H*", substr($out, 0, 11)), '8671cdbf3c1aae0f624b04', "RFC 9189 A.2.1: CNT_IMIT, record 0");
     is(unpack("H*", substr($out, 11, 11)), 'cfaa0cb42fa5a47a133d73', "RFC 9189 A.2.1: CNT_IMIT, record 1, start");
     is(unpack("H*", substr($out, -8)), '1fad834596968447', "RFC 9189 A.2.1: CNT_IMIT, record 1, end");
@@ -428,8 +440,8 @@ rXFkaqDJUv30ESBlSIE+ufdUoQ==
     foreach my $who (sort keys %key) {
         write_file("$tmp-$who.prv", $key{$who}[0]);
         write_file("$tmp-$who.pub", $key{$who}[1]);
-        my $pub = `$openssl_bin pkey -in $tmp-$who.prv -noout -text_pub`;
-        is($pub, `$openssl_bin pkey -pubin -in $tmp-$who.pub -noout -text_pub`, "RFC 7836 B.7: public key of $who");
+        my $pub = run("$openssl_bin pkey -in $tmp-$who.prv -noout -text_pub");
+        is($pub, run("$openssl_bin pkey -pubin -in $tmp-$who.pub -noout -text_pub"), "RFC 7836 B.7: public key of $who");
     }
     foreach my $test (@vko) {
         my ($no, $bits, $kek) = @$test;
@@ -509,7 +521,7 @@ subtest 'key export' => sub {
         my $out = '';
         foreach my $i (1, 2) {
             write_file("$tmp.dat", pack("CH*", $i, $label . '00' . $seed . '0200'));
-            $out .= unpack("H*", `@{[hmac_cmd('md_gost12_256', $key)]}`);
+            $out .= unpack("H*", run(hmac_cmd('md_gost12_256', $key)));
         }
         is($out, $expected, "$name: KDF_TREE_GOSTR3411_2012_256");
     }
@@ -539,7 +551,7 @@ subtest 'key export' => sub {
                         '7341a9839ccf6cba7189da61eb67176c' ]) {
         my ($name, $cipher, $secret, $k_mac, $k_enc, $iv, $expected) = @$test;
         write_file("$tmp.dat", pack("H*", $iv . $secret));
-        my $mac = `@{[mac_cmd("$cipher-mac", $k_mac)]}`;
+        my $mac = run(mac_cmd("$cipher-mac", $k_mac));
         write_file("$tmp.dat", pack("H*", $secret) . $mac);
         is_output(enc_cmd("$cipher-ctr", $k_enc, $iv), $expected, "$name: KExp15, $cipher");
     }
@@ -560,7 +572,7 @@ subtest 'key export' => sub {
         my $out = '';
         foreach my $block (unpack("(H16)4", pack("H*", $secret))) {
             write_file("$tmp.dat", pack("H*", $block));
-            $out .= unpack("H*", `@{[enc_cmd('gost89-cbc', $key, '0' x 16)]}`);
+            $out .= unpack("H*", run(enc_cmd('gost89-cbc', $key, '0' x 16)));
         }
         is($out, $encrypted, "$name: KExp28147, CEK_ENC");
     }
@@ -683,7 +695,7 @@ vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
     # The key of RFC 9215 D.1 is the key of the example in RFC 7091 (and
     # RFC 5832). e is a number there: its bytes go in the reverse order.
     write_file("$tmp.crt", $x509[0][2]);
-    write_file("$tmp.pub", scalar(`$openssl_bin x509 -noout -pubkey -in $tmp.crt`));
+    write_file("$tmp.pub", scalar(run("$openssl_bin x509 -noout -pubkey -in $tmp.crt")));
     write_file("$tmp.dat", scalar(reverse(pack("H*", '2dfbc1b372d89a1188c09c52e0eec61fce52032ab1022e8e67ece6672b043ee5'))));
     my $r = '41aa28d2f1ab148280cd9ed56feda41974053554a42767b83ad043fd39dc0493';
     my $s = '01456c64ba4642a1653c235a98a60249bcd6d3f746b631df928014f6c5bf9c40';
@@ -691,7 +703,7 @@ vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
     write_file("$tmp.sig", pack("H*", $s . $r));
     like_output($cmd, qr/Verified Successfully/, "RFC 7091 7.3: signature");
     write_file("$tmp.sig", pack("H*", $s =~ s/0$/1/r . $r));
-    like_output($cmd, qr/Verification Failure/, "RFC 7091 7.3: changed signature is rejected");
+    like_output($cmd, qr/Verification Failure/, "RFC 7091 7.3: changed signature is rejected", 1);
 };
 
 # 9. RFC 9189: the secrets and the first records of the handshakes
@@ -854,7 +866,7 @@ subtest 'TLS 1.2 handshakes' => sub {
                     my ($type, $data, $fragment) = @{$records[$seq]};
                     $maced .= pack("NN CCCn H*", 0, $seq, $type, 3, 3, length($data) / 2, $data);
                     write_file("$tmp.dat", $maced);
-                    $plain .= pack("H*", $data) . `@{[mac_cmd('gost-mac-12', $mac_key)]}`;
+                    $plain .= pack("H*", $data) . run(mac_cmd('gost-mac-12', $mac_key));
                     $encrypted .= $fragment;
                 }
                 write_file("$tmp.dat", $plain);
@@ -870,7 +882,7 @@ subtest 'TLS 1.2 handshakes' => sub {
             foreach my $seq (0 .. $#records) {
                 my ($type, $data, $fragment) = @{$records[$seq]};
                 write_file("$tmp.dat", pack("NN CCCn H*", 0, $seq, $type, 3, 3, length($data) / 2, $data));
-                my $mac = `@{[mac_cmd("$cipher-mac", $mac_key)]}`;
+                my $mac = run(mac_cmd("$cipher-mac", $mac_key));
                 write_file("$tmp.dat", pack("H*", $data) . $mac);
                 # IV_n = IV + n
                 my $iv_n = $cipher eq 'magma'
@@ -896,7 +908,7 @@ wcq0OsAa+w80Ub3C2xiLvLd4hCUc32A3uoMPSzHV6W/cm8HJWr5lgmbEhALgcN4f
 KSck6A==
 -----END CERTIFICATE-----
 ');
-    write_file("$tmp.pub", scalar(`$openssl_bin x509 -noout -pubkey -in $tmp.crt`));
+    write_file("$tmp.pub", scalar(run("$openssl_bin x509 -noout -pubkey -in $tmp.crt")));
     write_file("$tmp.dat", pack("H*", $tests[1]{ms_seed}[1]));
     # TLS reverses the bytes of the signature
     write_file("$tmp.sig", scalar(reverse(pack("H*",
@@ -1189,7 +1201,7 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
             foreach my $message (split / /, $messages) {
                 if ($message =~ /^HASH\((.*)\)$/) {
                     write_file("$tmp.dat", pack("H*", join('', map { $test->{messages}{$_} } split(/\+/, $1))));
-                    $data .= "\xfe\0\0\x20" . `$hash_cmd`;
+                    $data .= "\xfe\0\0\x20" . run($hash_cmd);
                 } else {
                     $data .= pack("H*", $test->{messages}{$message});
                 }
@@ -1198,7 +1210,7 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
             if (defined $hash) {
                 is_output($hash_cmd, $hash, "$name: $what");
             }
-            $value{$what} = $hash // unpack("H*", `$hash_cmd`);
+            $value{$what} = $hash // unpack("H*", run($hash_cmd));
         }
 
         foreach my $step (@{$test->{schedule}}) {
@@ -1240,9 +1252,9 @@ vDuOo1bX36xxMAoGCCqFAwcBAQMCA0EAqy7aI/SbSGI7DP9ZBrfdPCO0c1cLKWoI
 cd0V75ozIBuXkEpc+myTHFRz3AxaXy+7LlDPWHrifE2OUuuAGJ3Qiw==
 -----END CERTIFICATE-----
 ');
-    write_file("$tmp.pub", scalar(`$openssl_bin x509 -noout -pubkey -in $tmp.crt`));
+    write_file("$tmp.pub", scalar(run("$openssl_bin x509 -noout -pubkey -in $tmp.crt")));
     write_file("$tmp.dat", ' ' x 64 . "TLS 1.3, server CertificateVerify\0" . pack("H*", $a1{transcripts}[1][2]));
-    my $digest = `$openssl_bin dgst -binary -md_gost12_256 $tmp.dat`;
+    my $digest = run("$openssl_bin dgst -binary -md_gost12_256 $tmp.dat");
     write_file("$tmp.dat", $digest);
     write_file("$tmp.sig", scalar(reverse(substr(pack("H*", $a1{messages}{CV}), 8))));
     like_output("$openssl_bin pkeyutl -verify -pubin -inkey $tmp.pub -sigfile $tmp.sig -in $tmp.dat",
@@ -1250,4 +1262,7 @@ cd0V75ozIBuXkEpc+myTHFRz3AxaXy+7LlDPWHrifE2OUuuAGJ3Qiw==
     like_output("$openssl_bin verify -no_check_time -check_ss_sig -CAfile $tmp.crt $tmp.crt",
         qr/: OK$/m, "RFC 9367 A.1: self-signed certificate of the server");
 };
+
+is(\@failed_commands, [], "exit codes of all the commands");
+
 unlink map { "$tmp$_" } qw(.cnf .dat .prv .pub .sig .req .crt .crl -A.prv -A.pub -B.prv -B.pub);
