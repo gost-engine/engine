@@ -18,6 +18,7 @@ jobs:
         if: ${{ github.event_name != 'schedule' }}
         env:
             GOST_BUILD_PROVIDER: OFF
+            ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
               with:
@@ -81,8 +82,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    # No ASAN here: SKIP_PERL_TESTS is set when ASAN is enabled, so the
-    # perl test suites (05-tls13.t, 06-tls12.t, etc.) would not run.
+    # No ASAN here: the build that the users have, without the sanitizers.
     gcc-provider-openssl-3-6-0-patch-noasan:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
