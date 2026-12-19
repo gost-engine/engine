@@ -117,6 +117,7 @@ add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
+add_integration_test(NAME test_key_transport ${WITH_PROVIDER})
 
 # CTR-ACPKM-OMAC through plain EVP: test/plain.cnf configures nothing, the
 # test uses the engine directly and loads the provider into a library
