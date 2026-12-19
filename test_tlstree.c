@@ -30,7 +30,7 @@ static int provider;
 /*
  * How the number of the record is given: with a ctrl, as libssl does, or
  * with the "tlstree" parameter of the provider. OpenSSL makes the parameter
- * of the ctrl only with patches/openssl-tls1.{2,3}.patch.
+ * of the ctrl only with patches/openssl-tls1.{2,3}-*.patch.
  */
 static int use_ctrl;
 

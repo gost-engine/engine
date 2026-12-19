@@ -12,23 +12,29 @@ if [ "${APT_INSTALL-}" ]; then
 fi
 
 git clone --depth 1 -b $OPENSSL_BRANCH https://github.com/openssl/openssl.git
-if [ "${PATCH_OPENSSL}" == "1" ]; then
-    git apply patches/openssl-tls1.3.patch
-    git apply patches/openssl-tls1.3-sigalg-of-key-3.6.patch
-    git apply patches/openssl-tls1.2.patch
-    git apply patches/openssl-asn1_item_verify_ctx.patch
-    git apply patches/openssl-x509_sig_info_init.patch
-    git apply patches/openssl-aes_cfb128_vaes_x64.patch
-fi
 
-# pkcs12 RFC 9337/9548 libcrypto fallbacks (see patches/pkcs12/README.md).
-# 3.6 needs the tls1.3 patch above as a prerequisite, so it stays gated
-# on PATCH_OPENSSL=1. 4.0 has no prereqs and is applied unconditionally
-# (the engine API is gone from apps/pkcs12.c on 4.0, so provider-mode
-# pkcs12 export hard-requires these fallbacks).
+# OpenSSL 3.x is patched with PATCH_OPENSSL=1 only. 4.0 is patched always:
+# it has no engines, and the provider needs the patches.
+# pkcs12: RFC 9337/9548 libcrypto fallbacks (see patches/pkcs12/README.md).
 case "$OPENSSL_BRANCH" in
+    openssl-3.5.*)
+        if [ "${PATCH_OPENSSL}" == "1" ]; then
+            git apply patches/openssl-tls1.3-3.5.patch
+            git apply patches/openssl-tls1.3-sigalg-of-key-3.5.patch
+            git apply patches/openssl-tls1.2-3.5.patch
+            git apply patches/openssl-asn1_item_verify_ctx-3.5.patch
+            git apply patches/openssl-x509_sig_info_init-3.5.patch
+            git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.5.patch
+        fi
+        ;;
     openssl-3.6.0)
         if [ "${PATCH_OPENSSL}" == "1" ]; then
+            git apply patches/openssl-tls1.3-3.6.patch
+            git apply patches/openssl-tls1.3-sigalg-of-key-3.6.patch
+            git apply patches/openssl-tls1.2-3.6.patch
+            git apply patches/openssl-asn1_item_verify_ctx-3.6.patch
+            git apply patches/openssl-x509_sig_info_init-3.6.patch
+            git apply patches/openssl-aes_cfb128_vaes_x64-3.6.patch
             git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.6.patch
         fi
         ;;

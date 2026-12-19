@@ -9,15 +9,15 @@
 
 ## Патчи
 
-### `openssl-pkcs12-provider-pbe-{3.4,3.6,4.0}.patch`
+### `openssl-pkcs12-provider-pbe-{3.4,3.5,3.6,4.0}.patch`
 
-Три патча по версиям, закрывающие пробелы в libcrypto при
+Четыре патча по версиям, закрывающие пробелы в libcrypto при
 экспорте PKCS#12 по RFC 9337 / 9548 с симметричными ГОСТ-шифрами
 из провайдера. Обязательны на OpenSSL 4.0 (engine-API убран из
 `apps/pkcs12.c`) и на 3.x — когда явно подгружена
 provider-конфигурация.
 
-Все три патча вносят одни и те же концептуальные изменения,
+Все четыре патча вносят одни и те же концептуальные изменения,
 адаптированные к номерам строк конкретного релиза; функционально —
 один и тот же набор резервных хунков. Сами хунки:
 
@@ -26,7 +26,6 @@ provider-конфигурация.
 | `crypto/evp/digest.c`         | резерв `OBJ_txt2nid` в `set_legacy_nid`                    | digest'ы из провайдера разрешают NID через OID/SN, когда не отрабатывал legacy `EVP_add_digest`                       |
 | `crypto/evp/evp_enc.c`        | резерв `OBJ_txt2nid` в `set_legacy_nid`                    | симметрика: шифры из провайдера разрешают NID и без legacy `EVP_add_cipher`                                           |
 | `crypto/evp/evp_enc.c`        | `EVP_CTRL_PBE_PRF_NID` → `pbe-prf-nid` `OSSL_PARAM`        | `PKCS5_pbe2_set_iv_ex` умеет считать NID PRF из provider-ctx (иначе PRF по умолчанию становится `NID_hmacWithSHA256`) |
-| `crypto/evp/evp_lib.c`        | `evp_cipher_param_to_asn1_ex` / `..._asn1_to_param_ex`     | провайдер с собственной формой AlgorithmIdentifier (RFC 9337 §7.3 SEQUENCE { ukm }) получает возможность подставить свой DER |
 | `crypto/evp/evp_lib.c`        | слот `cipher-with-mac` в `evp_cipher_cache_constants`      | провайдеры умеют объявлять `EVP_CIPH_FLAG_CIPHER_WITH_MAC` для потока трейлинг-тэгов в `PKCS12_pbe_crypt_ex` (INACTIVE) |
 | `crypto/pkcs12/p12_decr.c`    | резерв по `mac_len` в `PKCS12_pbe_crypt_ex`                | подбирает `mac_len` из возвращаемого значения ctrl-вызова, когда provider-трансляция libcrypto теряет engine'овую перегрузку `*(int *)ptr` (INACTIVE) |
 
@@ -55,7 +54,7 @@ engine-модуля; до этого хунки остаются неактив�
 смонтированные исходники OpenSSL под
 `docker/dev_pkcs12/openssl/{3.4.0,3.6.0,4.0.0}/`:
 
-1. **Только 3.6** — `../openssl-tls1.3.patch` (`git apply -p2`)
+1. **Только 3.6** — `../openssl-tls1.3-3.6.patch` (`git apply -p2`)
    накладывается первым. Это предусловие: pkcs12-патч для 3.6
    снимался против дерева, где TLS 1.3-изменения upstream'а уже
    были; без них хунки `evp_enc.c` не накладываются. На 3.4 и

@@ -28,12 +28,10 @@ if [ ! -x "$OPENSSL_PREFIX/bin/openssl" ]; then
     # Per-version pkcs12 provider PBE patch selection.
     # 3.x family → strict `git apply -p2` (CI parity rule). 4.0+ →
     # `patch --fuzz=3` to absorb upstream drift across future minors.
-    # 3.6 needs `tls1.3.patch` first (mirrors CI PATCH_OPENSSL=1).
-    # 3.4 stays no-tls1.3 — the current tls1.3.patch is line-numbered
-    # for 3.6 and does not strict-apply on 3.4. A per-version tls1.3
-    # split is out of scope here.
+    # 3.6 needs `tls1.3-3.6.patch` first (mirrors CI PATCH_OPENSSL=1).
+    # 3.4 stays no-tls1.3 — there is no tls1.3 patch for it.
     PROVIDER_PBE_PATCH="$SRC/patches/pkcs12/openssl-pkcs12-provider-pbe-${OPENSSL_MAJOR}.${OPENSSL_MINOR}.patch"
-    TLS13_PATCH="$SRC/patches/openssl-tls1.3.patch"
+    TLS13_PATCH="$SRC/patches/openssl-tls1.3-3.6.patch"
 
     if [ ! -f "$PROVIDER_PBE_PATCH" ]; then
         echo "[entrypoint] no per-version pkcs12 patch (${PROVIDER_PBE_PATCH##*/}) — leaving OpenSSL source unpatched."

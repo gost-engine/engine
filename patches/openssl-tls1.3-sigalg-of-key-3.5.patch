@@ -1,0 +1,69 @@
+Choose the signature scheme of TLS 1.3 that is for the key, OpenSSL 3.5.
+
+RFC 9367 has a signature scheme for each curve, but libssl knows only the
+type of the key: it took the first scheme for GOST R 34.10-2012 with 256 or
+512 bits that the peer supports, and signed with a key of another curve.
+
+Ask the provider for the name of the scheme with the new parameter of a key
+"tls-sigalg". Nothing changes for the providers that do not have it. Only the
+own signatures are affected, the scheme of the peer is not compared with the
+curve of its key.
+
+Apply it after openssl-tls1.3-3.5.patch.
+
+Upstream: no PR. This is an addition to
+https://github.com/openssl/openssl/pull/29303, which does not have it.
+
+diff --git a/openssl/ssl/t1_lib.c b/openssl/ssl/t1_lib.c
+index d2f933950..1c3dcc6b5 100644
+--- a/openssl/ssl/t1_lib.c
++++ b/openssl/ssl/t1_lib.c
+@@ -4570,6 +4570,27 @@ static int is_cert_usable(SSL_CONNECTION *s, const SIGALG_LOOKUP *sig, X509 *x,
+     return check_cert_usable(s, sig, x, pkey);
+ }
+ 
++/*
++ * A provider may have several signature algorithms for a type of key, with
++ * different curves for example. Check whether lu is the one of this key, if the
++ * provider names it.
++ */
++static int is_sigalg_of_key(const EVP_PKEY *pkey, const SIGALG_LOOKUP *lu)
++{
++    char name[80];
++    int ret = 1;
++
++    if (EVP_PKEY_get0_provider(pkey) == NULL)
++        return 1;
++
++    ERR_set_mark();
++    if (EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_TLS_SIGALG,
++            name, sizeof(name), NULL))
++        ret = strcmp(name, lu->name) == 0;
++    ERR_pop_to_mark();
++    return ret;
++}
++
+ /*
+  * Find a signature scheme that works with the supplied certificate |x| and key
+  * |pkey|. |x| and |pkey| may be NULL in which case we additionally look at our
+@@ -4614,6 +4635,8 @@ static const SIGALG_LOOKUP *find_sig_alg(SSL_CONNECTION *s, X509 *x,
+             /* validate that key is large enough for the signature algorithm */
+             if (!rsa_pss_check_min_key_size(sctx, tmppkey, lu))
+                 continue;
++        } else if (!is_sigalg_of_key(tmppkey, lu)) {
++            continue;
+         }
+         break;
+     }
+diff --git a/openssl/util/perl/OpenSSL/paramnames.pm b/openssl/util/perl/OpenSSL/paramnames.pm
+index 0176274ea..d63e54971 100644
+--- a/openssl/util/perl/OpenSSL/paramnames.pm
++++ b/openssl/util/perl/OpenSSL/paramnames.pm
+@@ -297,6 +297,7 @@ my %params = (
+     'PKEY_PARAM_PROPERTIES' =>          '*ALG_PARAM_PROPERTIES',
+     'PKEY_PARAM_DEFAULT_DIGEST' =>      "default-digest",# utf8 string
+     'PKEY_PARAM_MANDATORY_DIGEST' =>    "mandatory-digest",# utf8 string
++    'PKEY_PARAM_TLS_SIGALG' =>          "tls-sigalg", # utf8 string
+     'PKEY_PARAM_PAD_MODE' =>            "pad-mode",
+     'PKEY_PARAM_DIGEST_SIZE' =>         "digest-size",
+     'PKEY_PARAM_MASKGENFUNC' =>         "mgf",

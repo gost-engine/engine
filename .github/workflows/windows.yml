@@ -2,7 +2,7 @@ name: CI (windows)
 on: [push, pull_request]
 
 jobs:
-    msvc-openssl-3-6-0-patch:
+    msvc-openssl-3-5-10-patch:
         runs-on: windows-latest
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}-${{ steps.patches.outputs.id }}-${{ steps.workflow.outputs.id }}
@@ -12,7 +12,7 @@ jobs:
               with:
                   repository: openssl/openssl
                   path: openssl
-                  ref: openssl-3.6.0
+                  ref: openssl-3.5.10
                   fetch-depth: 0
             - run: echo "::set-output name=head::$(git -C openssl describe --always --long)"
               id: openssl
@@ -27,12 +27,12 @@ jobs:
                   key: ${{ runner.os }}-openssl-${{ steps.openssl.outputs.head }}-${{ steps.patches.outputs.id }}-${{ steps.workflow.outputs.id }}
             - name: Apply patches
               run: |
-                  git apply patches/openssl-tls1.3.patch
-                  git apply patches/openssl-tls1.3-sigalg-of-key-3.6.patch
-                  git apply patches/openssl-tls1.2.patch
-                  git apply patches/openssl-asn1_item_verify_ctx.patch
-                  git apply patches/openssl-x509_sig_info_init.patch
-                  git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.6.patch
+                  git apply patches/openssl-tls1.3-3.5.patch
+                  git apply patches/openssl-tls1.3-sigalg-of-key-3.5.patch
+                  git apply patches/openssl-tls1.2-3.5.patch
+                  git apply patches/openssl-asn1_item_verify_ctx-3.5.patch
+                  git apply patches/openssl-x509_sig_info_init-3.5.patch
+                  git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.5.patch
             - uses: ilammy/msvc-dev-cmd@v1
             - name: Build OpenSSL
               if: steps.cache.outputs.cache-hit != 'true'
@@ -43,7 +43,7 @@ jobs:
                   nmake /S build_libs build_programs
                   nmake /S install_sw DESTDIR=_dest
 
-    msvc-openssl-3-6-0:
+    msvc-openssl-3-5-10:
         runs-on: windows-latest
         outputs:
             openssl-head: ${{ steps.openssl.outputs.head }}
@@ -53,7 +53,7 @@ jobs:
               with:
                   repository: openssl/openssl
                   path: openssl
-                  ref: openssl-3.6.0
+                  ref: openssl-3.5.10
                   fetch-depth: 0
             - run: echo "::set-output name=head::$(git -C openssl describe --always --long)"
               id: openssl
@@ -137,8 +137,8 @@ jobs:
                   nmake /S build_libs build_programs
                   nmake /S install_sw DESTDIR=_dest
 
-    msvc-engine-openssl-3-6-0:
-        needs: msvc-openssl-3-6-0
+    msvc-engine-openssl-3-5-10:
+        needs: msvc-openssl-3-5-10
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
@@ -147,7 +147,7 @@ jobs:
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
-                  key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-6-0.outputs.openssl-head }}
+                  key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-5-10.outputs.openssl-head }}
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin -DGOST_BUILD_PROVIDER=0 .
             - run: cmake --build .
             - name: Run tests
@@ -157,8 +157,8 @@ jobs:
                   Copy-Item -Path "$pwd\openssl\_dest\Program Files\OpenSSL\bin\*.dll" -Destination "$pwd\bin\Debug"
                   ctest -C Debug --output-on-failure
 
-    msvc-provider-openssl-3-6-0-patch:
-        needs: msvc-openssl-3-6-0-patch
+    msvc-provider-openssl-3-5-10-patch:
+        needs: msvc-openssl-3-5-10-patch
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
@@ -167,7 +167,7 @@ jobs:
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
-                  key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-6-0-patch.outputs.openssl-head }}
+                  key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-5-10-patch.outputs.openssl-head }}
             # with the architecture-specific code (off by default)
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin -DGOST_BUILD_ENGINE=OFF -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON .
             - run: cmake --build .
