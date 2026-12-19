@@ -11,8 +11,6 @@ Hunks:
     fallback for provider-only algorithms.
   - crypto/evp/evp_enc.c — EVP_CTRL_PBE_PRF_NID → "pbe-prf-nid"
     OSSL_PARAM bridge.
-  - crypto/evp/evp_lib.c — alg_id_param probe through providers
-    for RFC 9337 §7.3 AlgorithmIdentifier (SEQUENCE { ukm }).
   - crypto/evp/evp_lib.c, crypto/pkcs12/p12_decr.c —
     cipher-with-mac slot + mac_len fallback (INACTIVE).
 
@@ -113,56 +111,7 @@ diff --git a/openssl/crypto/evp/evp_lib.c b/openssl/crypto/evp/evp_lib.c
 index cc0d742..9848687 100644
 --- a/openssl/crypto/evp/evp_lib.c
 +++ b/openssl/crypto/evp/evp_lib.c
-@@ -88,6 +88,25 @@ int evp_cipher_param_to_asn1_ex(EVP_CIPHER_CTX *c, ASN1_TYPE *type,
-         goto err;
- 
-     cipher = c->cipher;
-+    /*
-+     * Provider with custom ASN.1 (RFC 9337 SEQUENCE { ukm }, etc.):
-+     * try alg_id_param / algorithm-id-params OSSL_PARAM first. If
-+     * the provider answers, use its DER. If not (default AES etc.),
-+     * fall through to the original logic byte-identical. This avoids
-+     * needing EVP_CIPH_FLAG_CUSTOM_ASN1 on cipher->flags, which has
-+     * no provider-side mechanism to set in OpenSSL 3.x.
-+     */
-+    if (cipher->prov != NULL) {
-+        X509_ALGOR alg;
-+        alg.algorithm = NULL;
-+        alg.parameter = type;
-+        ERR_set_mark();
-+        ret = EVP_CIPHER_CTX_get_algor_params(c, &alg);
-+        ERR_pop_to_mark();
-+        if (ret > 0)
-+            return ret;
-+        ret = -1;
-+    }
-     /*
-      * For any implementation, we check the flag
-      * EVP_CIPH_FLAG_CUSTOM_ASN1.  If it isn't set, we apply
-@@ -152,6 +171,22 @@ int evp_cipher_asn1_to_param_ex(EVP_CIPHER_CTX *c, ASN1_TYPE *type,
-         goto err;
- 
-     cipher = c->cipher;
-+    /*
-+     * Symmetric to evp_cipher_param_to_asn1_ex: try the provider's
-+     * alg_id_param / algorithm-id-params setter first. If unhandled,
-+     * fall through to the original mode-based decoding.
-+     */
-+    if (cipher->prov != NULL) {
-+        X509_ALGOR alg;
-+        alg.algorithm = NULL;
-+        alg.parameter = type;
-+        ERR_set_mark();
-+        ret = EVP_CIPHER_CTX_set_algor_params(c, &alg);
-+        ERR_pop_to_mark();
-+        if (ret > 0)
-+            return ret;
-+        ret = -1;
-+    }
-     /*
-      * For any implementation, we check the flag
-      * EVP_CIPH_FLAG_CUSTOM_ASN1.  If it isn't set, we apply
-@@ -305,12 +340,12 @@ int EVP_CIPHER_get_type(const EVP_CIPHER *cipher)
+@@ -305,12 +305,12 @@ int EVP_CIPHER_get_type(const EVP_CIPHER *cipher)
  int evp_cipher_cache_constants(EVP_CIPHER *cipher)
  {
      int ok, aead = 0, custom_iv = 0, cts = 0, multiblock = 0, randkey = 0;
@@ -177,7 +126,7 @@ index cc0d742..9848687 100644
  
      params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_BLOCK_SIZE, &blksz);
      params[1] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_IVLEN, &ivlen);
-@@ -326,7 +361,23 @@ int evp_cipher_cache_constants(EVP_CIPHER *cipher)
+@@ -326,7 +326,23 @@ int evp_cipher_cache_constants(EVP_CIPHER *cipher)
          &randkey);
      params[9] = OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_ENCRYPT_THEN_MAC,
          &encrypt_then_mac);
@@ -202,7 +151,7 @@ index cc0d742..9848687 100644
      ok = evp_do_ciph_getparams(cipher, params) > 0;
      if (ok) {
          cipher->block_size = (int)blksz;
-@@ -347,6 +398,8 @@ int evp_cipher_cache_constants(EVP_CIPHER *cipher)
+@@ -347,6 +363,8 @@ int evp_cipher_cache_constants(EVP_CIPHER *cipher)
              cipher->flags |= EVP_CIPH_RAND_KEY;
          if (encrypt_then_mac)
              cipher->flags |= EVP_CIPH_FLAG_ENC_THEN_MAC;
