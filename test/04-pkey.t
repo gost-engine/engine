@@ -6,7 +6,7 @@ my $target = $ARGV[0];
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' – expected one of @valid_target");
 }
-plan(3);
+plan(4);
 use Cwd 'abs_path';
 
 # prepare data for 
@@ -428,6 +428,38 @@ subtest 'key transport' => sub {
     unlink "wrapped.bin";
     unlink "unwrapped.bin";
     unlink "session.bin";
+};
+
+# Ciphers of OpenSSL must work as usual when the module is loaded: a patch
+# of OpenSSL for the parameters of GOST ciphers can break the others
+subtest "AES with the module loaded" => sub {
+    plan(7);
+    my $cms = "$openssl_bin cms -binary -secretkey 000102030405060708090a0b0c0d0e0f";
+    ok(system("$openssl_bin genpkey -algorithm gost2012_256 -pkeyopt paramset:A -out aes.prv.pem") == 0, "Keygen");
+    my $key = `$openssl_bin pkey -in aes.prv.pem`;
+    ok(system("$openssl_bin pkey -in aes.prv.pem -aes-256-cbc -passout pass:12345 -out aes.enc.pem") == 0, "Key encryption");
+    is(`$openssl_bin pkey -in aes.enc.pem -passin pass:12345`, $key, "Key decryption");
+    isnt($key, "", "Key is not empty");
+    ok(system("$cms -EncryptedData_encrypt -aes-128-cbc -in aes.prv.pem -outform DER -out aes.cms") == 0, "CMS encryption");
+    is(`$cms -EncryptedData_decrypt -inform DER -in aes.cms`, $key, "CMS decryption");
+    # Without the IV the commands above can agree with each other: this key
+    # is encrypted by OpenSSL without any patches
+    open my $f, ">", "aes.enc.pem";
+    print $f <<'EOKEY';
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBvX+Yng2Bjuxe+nLQt
+FslZAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQOsCuQ6eu8IhenQdC
+lsv/lgRADyJjFv1Zl0JHRPOtzrEsLyjgEFAK6wmjwj7d/BQ/7+Eokt6297JC78gQ
+TiVHurguHvUBASS7PHbOsJUMHkPNFQ==
+-----END ENCRYPTED PRIVATE KEY-----
+EOKEY
+    close $f;
+    is(`$openssl_bin pkey -in aes.enc.pem -passin pass:12345`, <<'EOKEY', "Decryption of a key of the original OpenSSL");
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIDfLaUz4wUP8vM16Ou15Boixdnn7BL23wq47AIwqPpw4
+-----END PRIVATE KEY-----
+EOKEY
+    unlink "aes.prv.pem", "aes.enc.pem", "aes.cms";
 };
 
 unlink "test.cnf";

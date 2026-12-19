@@ -925,15 +925,16 @@ static int gost_asym_cipher_set_ctx_params(void *vctx,
     /* keyEncryptionAlgorithm KeyEncryptionAlgorithmIdentifier */
     if ((p = OSSL_PARAM_locate_const(params,
                                      OSSL_ASYM_CIPHER_PARAM_KEY_ENC_ALGORITHM_ID)) != NULL) {
-        unsigned char *aid = NULL;
+        const unsigned char *aid = NULL;
         size_t aid_len;
         X509_ALGOR *alg = NULL;
         int ret = 0;
 
-        if (!OSSL_PARAM_get_octet_string(p, (void **)&aid, 0, &aid_len))
+        if (!OSSL_PARAM_get_octet_string_ptr(p, (const void **)&aid, &aid_len))
             return 0;
 
-        alg = d2i_X509_ALGOR(NULL, (const unsigned char **)&aid, aid_len);
+        /* d2i moves the pointer, it must not be freed afterwards */
+        alg = d2i_X509_ALGOR(NULL, &aid, (long)aid_len);
         if (alg == NULL)
             goto out;
 
@@ -960,7 +961,6 @@ static int gost_asym_cipher_set_ctx_params(void *vctx,
 
  out:
         X509_ALGOR_free(alg);
-        OPENSSL_free(aid);
         return ret;
     }
 

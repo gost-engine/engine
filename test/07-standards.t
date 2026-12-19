@@ -12,8 +12,11 @@ my $target = $ARGV[0] // '';
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' - expected one of @valid_target");
 }
-plan(12);
+plan(14);
 use Cwd 'abs_path';
+use File::Basename 'dirname';
+use File::Spec;
+use MIME::Base64 'decode_base64';
 
 my $openssl_bin = $ENV{OPENSSL_PROGRAM} || "openssl";
 my $engine=$ENV{'ENGINE_NAME'}||"gost";
@@ -1263,6 +1266,172 @@ cd0V75ozIBuXkEpc+myTHFRz3AxaXy+7LlDPWHrifE2OUuuAGJ3Qiw==
         qr/: OK$/m, "RFC 9367 A.1: self-signed certificate of the server");
 };
 
+# 11. CMS: the examples of TC 26, R 1323565.1.025-2019. The messages are the
+# files of the TCL tests, the text is in CP1251
+subtest 'CMS' => sub {
+    my $dir = abs_path(dirname(__FILE__) . "/../tcl_tests/tc26_cms");
+    my $read_cms = sub {
+        open my $f, "<", "$dir/$_[0].pem" or die "$_[0]: $!";
+        my ($base64) = join('', <$f>) =~ /-----BEGIN CMS-----\n(.*?)-----END/s;
+        return decode_base64($base64);
+    };
+    # "Test example for the structure ..."
+    my $text = pack("H*", 'caeeedf2f0eeebfcedfbe920eff0e8ece5f020e4ebff20f1f2f0f3eaf2f3f0fb20');
+    my $cms = "$openssl_bin cms -binary -inform DER -in $tmp.dat";
+
+    my @signed = (
+        # [ name, file, type, option ]
+        [ 'signed data, 512 bits, signed attributes', 'signed_a111', 'SignedData', '-verify -noverify' ],
+        [ 'signed data, 256 bits', 'signed_a121', 'SignedData', '-verify -noverify' ],
+        [ 'digested data, 256 bits', 'hashed_a311', 'DigestData', '-digest_verify' ],
+        [ 'digested data, 512 bits', 'hashed_a321', 'DigestData', '-digest_verify' ],
+    );
+    my $k512 = "-inkey $dir/recipient512_key.pem";
+    my $k256 = "-inkey $dir/recipient256_key.pem";
+    # The key is a little-endian number in the document
+    my $key = '-secretkey ' . unpack("H*", reverse(pack("H*",
+        '8f5eef8814d228fb2bbc5612323730cfa33db7263cc2c0a01a6c6953f33d61d5')));
+    # A.9.1 (encrypted_magma_a411) is not here: OpenSSL gives the MAC of the
+    # message to the cipher only for EnvelopedData, not for EncryptedData
+    my @encrypted = (
+        # [ name, file, type, options, is there a MAC (the last bytes) ]
+        [ 'A.7.1: key agreement, kuznyechik-ctr-acpkm-omac', 'encrypted_keyagree_a211', 'EnvelopedData',
+          "-decrypt $k512 -recip $dir/recipient512_cert.pem -originator $dir/sender512_cert.pem", 1 ],
+        [ 'A.7.2: key agreement, magma-ctr-acpkm', 'encrypted_keyagree_a221', 'EnvelopedData',
+          "-decrypt $k256 -recip $dir/recipient256_cert.pem -originator $dir/sender256_cert.pem", 0 ],
+        [ 'A.7.3: key transport, kuznyechik-ctr-acpkm', 'encrypted_keytrans_a231', 'EnvelopedData',
+          "-decrypt $k256", 0 ],
+        [ 'A.7.4: key transport, magma-ctr-acpkm-omac', 'encrypted_keytrans_r1323565_a74', 'EnvelopedData',
+          "-decrypt $k512", 1 ],
+        [ 'A.9.2: encrypted data, kuznyechik-ctr-acpkm', 'encrypted_kuznyechik_a421', 'EncryptedData',
+          "-EncryptedData_decrypt $key", 0 ],
+    );
+    my $null = File::Spec->devnull();
+    my $name = 'R 1323565.1.025-2019';
+    plan(2 * @signed + @encrypted + 2);
+
+    foreach my $test (@signed) {
+        my ($title, $file, $type, $option) = @$test;
+        my $message = $read_cms->($file);
+        write_file("$tmp.dat", $message);
+        is(run("$cms $option 2>$null"), "$text$type.", "$name, $title");
+        write_file("$tmp.dat", $message =~ s/\Q$type.\E/$type!/r);
+        like_output("$cms $option -out $null", qr/erification failure/i, "$name, $title: changed text", 4);
+    }
+
+    SKIP: {
+        skip("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider", @encrypted + 2)
+            if $target eq 'provider';
+        foreach my $test (@encrypted) {
+            my ($title, $file, $type, $options, $mac) = @$test;
+            my $message = $read_cms->($file);
+            write_file("$tmp.dat", $message);
+            is(run("$cms $options"), "$text$type.", "$name $title");
+            next unless $mac;
+            substr($message, -1) ^= "\1";
+            write_file("$tmp.dat", $message);
+            like_output("$cms $options -out $null", qr/bad mac/, "$name $title: changed MAC", 4);
+        }
+    }
+};
+
+# 12. PKCS#12: RFC 9548 A.2 and A.3
+subtest 'PFX' => sub {
+    plan(2 * 2);
+    SKIP: {
+        skip("OpenSSL needs patches/pkcs12 for the ciphers of a provider", 4)
+            if $target eq 'provider' && !$ENV{TLS13_PATCHED_OPENSSL};
+        write_file("$tmp.crt", "-----BEGIN CERTIFICATE-----\n" .
+'MIICLjCCAdugAwIBAgIEAYy6hDAKBggqhQMHAQEDAjA4MQ0wCwYDVQQKEwRUSzI2
+MScwJQYDVQQDEx5DQSBUSzI2OiBHT1NUIDM0LjEwLTEyIDI1Ni1iaXQwHhcNMDEw
+MTAxMDAwMDAwWhcNNDkxMjMxMDAwMDAwWjA7MQ0wCwYDVQQKEwRUSzI2MSowKAYD
+VQQDEyFPUklHSU5BVE9SOiBHT1NUIDM0LjEwLTEyIDUxMi1iaXQwgaAwFwYIKoUD
+BwEBAQIwCwYJKoUDBwECAQIBA4GEAASBgLSLt1q8KQ4YZVxioU+1LV9QhE7MHR9g
+BEh7S1yVNGlqt7+rNG5VFqmrPM74rbUsOlhV8M+zZKprXdk35Oz8lSW/n2oIUHZx
+ikXIH/SSHj4rv3K/Puvz7hYTQSZl/xPdp78nUmjrEa6d5wfX8biEy2z0dgufFvAk
+Mw1Ua4gdXqDOo4GHMIGEMGMGA1UdIwRcMFqAFKxsDkxEZqJCluKfCTslZvPLpFMq
+oTykOjA4MQ0wCwYDVQQKEwRUSzI2MScwJQYDVQQDEx5DQSBUSzI2OiBHT1NUIDM0
+LjEwLTEyIDI1Ni1iaXSCBAGMuoEwHQYDVR0OBBYEFH4GVwmYDK1rCKhX7nkAWDrJ
+16CkMAoGCCqFAwcBAQMCA0EACl6p8dAbpi9Hk+3mgMyI0WIh17IrlrSp/mB0F7Zz
+Mt8XUD1Dwz3JrrnxeXnfMvOA5BdUJ9hCyDgMVAGs/IcEEA==
+' . "-----END CERTIFICATE-----\n");
+        my $cert = run("$openssl_bin x509 -in $tmp.crt");
+        my $pub = run("$openssl_bin x509 -in $tmp.crt -noout -pubkey");
+        # "Password for PFX" in Russian
+        write_file("$tmp.psw", pack("H*", 'd09fd0b0d180d0bed0bbd18c20d0b4d0bbd18f20504658'));
+        # [ name, PFX ]
+        foreach my $test ([ 'A.2: encrypted key, kuznyechik-ctr-acpkm-omac',
+'MIIFKwIBAzCCBMQGCSqGSIb3DQEHAaCCBLUEggSxMIIErTCCAswGCSqGSIb3DQEH
+AaCCAr0EggK5MIICtTCCArEGCyqGSIb3DQEMCgEDoIICSjCCAkYGCiqGSIb3DQEJ
+FgGgggI2BIICMjCCAi4wggHboAMCAQICBAGMuoQwCgYIKoUDBwEBAwIwODENMAsG
+A1UEChMEVEsyNjEnMCUGA1UEAxMeQ0EgVEsyNjogR09TVCAzNC4xMC0xMiAyNTYt
+Yml0MB4XDTAxMDEwMTAwMDAwMFoXDTQ5MTIzMTAwMDAwMFowOzENMAsGA1UEChME
+VEsyNjEqMCgGA1UEAxMhT1JJR0lOQVRPUjogR09TVCAzNC4xMC0xMiA1MTItYml0
+MIGgMBcGCCqFAwcBAQECMAsGCSqFAwcBAgECAQOBhAAEgYC0i7davCkOGGVcYqFP
+tS1fUIROzB0fYARIe0tclTRpare/qzRuVRapqzzO+K21LDpYVfDPs2Sqa13ZN+Ts
+/JUlv59qCFB2cYpFyB/0kh4+K79yvz7r8+4WE0EmZf8T3ae/J1Jo6xGunecH1/G4
+hMts9HYLnxbwJDMNVGuIHV6gzqOBhzCBhDBjBgNVHSMEXDBagBSsbA5MRGaiQpbi
+nwk7JWbzy6RTKqE8pDowODENMAsGA1UEChMEVEsyNjEnMCUGA1UEAxMeQ0EgVEsy
+NjogR09TVCAzNC4xMC0xMiAyNTYtYml0ggQBjLqBMB0GA1UdDgQWBBR+BlcJmAyt
+awioV+55AFg6ydegpDAKBggqhQMHAQEDAgNBAApeqfHQG6YvR5Pt5oDMiNFiIdey
+K5a0qf5gdBe2czLfF1A9Q8M9ya658Xl53zLzgOQXVCfYQsg4DFQBrPyHBBAxVDAj
+BgkqhkiG9w0BCRUxFgQUeVV0+dS25MICJChpmGc/8AoUwE0wLQYJKoZIhvcNAQkU
+MSAeHgBwADEAMgBGAHIAaQBlAG4AZABsAHkATgBhAG0AZTCCAdkGCSqGSIb3DQEH
+AaCCAcoEggHGMIIBwjCCAb4GCyqGSIb3DQEMCgECoIIBVzCCAVMwWQYJKoZIhvcN
+AQUNMEwwKQYJKoZIhvcNAQUMMBwECKf4N7NMwugqAgIIADAMBggqhQMHAQEEAgUA
+MB8GCSqFAwcBAQUCAjASBBAlmt2WDfaPJlsAs0mLKglzBIH1DMvEacbbWRNDVSnX
+JLWygYrKoipdOjDA/2HEnBZ34uFOLNheUqiKpCPoFpbR2GBiVYVTVK9ibiczgaca
+EQYzDXtcS0QCZOxpKWfteAlbdJLC/SqPurPYyKi0MVRUPROhbisFASDT38HDH1Dh
+0dL5f6ga4aPWLrWbbgWERFOoOPyh4DotlPF37AQOwiEjsbyyRHq3HgbWiaxQRuAh
+eqHOn4QVGY92/HFvJ7u3TcnQdLWhTe/lh1RHLNF3RnXtN9if9zC23laDZOiWZplU
+yLrUiTCbHrtn1RppPDmLFNMt9dJ7KKgCkOi7Zm5nhqPChbywX13wcfYxVDAjBgkq
+hkiG9w0BCRUxFgQUeVV0+dS25MICJChpmGc/8AoUwE0wLQYJKoZIhvcNAQkUMSAe
+HgBwADEAMgBGAHIAaQBlAG4AZABsAHkATgBhAG0AZTBeME4wCgYIKoUDBwEBAgME
+QAkBKw4ihn7pSIYTEhu0bcvTPZjI3WgVxCkUVlOsc80G69EKFEOTnObGJGSKJ51U
+KkOsXF0a7+VBZf3BcVVQh9UECIVEtO+VpuskAgIIAA==
+' ],
+                          [ 'A.3: encrypted key and certificate, magma-ctr-acpkm, magma-ctr-acpkm-omac',
+'MIIFjAIBAzCCBSUGCSqGSIb3DQEHAaCCBRYEggUSMIIFDjCCA0EGCSqGSIb3DQEH
+BqCCAzIwggMuAgEAMIIDJwYJKoZIhvcNAQcBMFUGCSqGSIb3DQEFDTBIMCkGCSqG
+SIb3DQEFDDAcBAgUuSVGsSwGjQICCAAwDAYIKoUDBwEBBAIFADAbBgkqhQMHAQEF
+AQIwDgQM9Hk3dagtS48+G/x+gIICwWGPqxxN+sTrKbruRf9R5Ya9cf5AtO1frqMn
+f1eULfmZmTg/BdE51QQ+Vbnh3v1kmspr6h2+e4Wli+ndEeCWG6A6X/G22h/RAHW2
+YrVmf6cCWxW+YrqzT4h/8RQL/9haunD5LmHPLVsYrEai0OwbgXayDSwARVJQLQYq
+sLNmZK5ViN+fRiS5wszVJ3AtVq8EuPt41aQEKwPy2gmH4S6WmnQRC6W7aoqmIifF
+PJENJNn5K2M1J6zNESs6bFtYNKMArNqtvv3rioY6eAaaLy6AV6ljsekmqodHmQjv
+Y4eEioJs0xhpXhZY69PXT+ZBeHv6MSheBhwXqxAd1DqtPTafMjNK8rqKCap9TtPG
+vONvo5W9dgwegxRRQzlum8dzV4m1W9Aq4W7t8/UcxDWRz3k6ijFPlGaA9+8ZMTEO
+RHhBRvM6OY2/VNNxbgxWfGYuPxpSi3YnCZIPmBEe5lU/Xv7KjzFusGM38F8YR61k
+4/QNpKI1QUv714YKfaUQznshGGzILv1NGID62pl1+JI3vuawi2mDMrmkuM9QFU9v
+/kRP+c2uBHDuOGEUUSNhF08p7+w3vxplatGWXH9fmIsPBdk2f3wkn+rwoqrEuijM
+I/bCAylU/M0DMKhAo9j31UYSZdi4fsfRWYDJMq/8FPn96tuo+oCpbqv3NUwpZM/8
+Li4xqgTHtYw/+fRG0/P6XadNEiII/TYjenLfVHXjAHOVJsVeCu/t3EsMYHQddNCh
+rFk/Ic2PdIQOyB4/enpW0qrKegSbyZNuF1WI4zl4mI89L8dTQBUkhy45yQXZlDD8
+k1ErYdtdEsPtz/4zuSpbnmwCEIRoOuSXtGuJP+tbcWEXRKM2UBgi3qBjpn7DU18M
+tsrRM9pDdadl8mT/Vfh9+B8dZBZVxgQu70lMPEGexbUkYHuFCCnyi9J0V92StbIz
+Elxla1VebjCCAcUGCSqGSIb3DQEHAaCCAbYEggGyMIIBrjCCAaoGCyqGSIb3DQEM
+CgECoIIBQzCCAT8wVQYJKoZIhvcNAQUNMEgwKQYJKoZIhvcNAQUMMBwECP0EQk0O
+1twvAgIIADAMBggqhQMHAQEEAgUAMBsGCSqFAwcBAQUBATAOBAzwxSqgAAAAAAAA
+AAAEgeUqj9mI3RDfK5hMd0EeYws7foZK/5ANr2wUhP5qnDjAZgn76lExJ+wuvlnS
+9PChfWVugvdl/9XJgQvvr9Cu4pOh4ICXplchcy0dGk/MzItHRVC5wK2nTxwQ4kKT
+kG9xhLFzoD16dhtqX0+/dQg9G8pE5EzCBIYRXLm1Arcz9k7KVsTJuNMjFrr7EQuu
+Tr80ATSQOtsq50zpFyrpznVPGCrOdIjpymZxNdvw48bZxqTtRVDxCYATOGqz0pwH
+ClWULHD9LIajLMB2GhBKyQw6ujIlltJs0T+WNdX/AT2FLi1LFSS3+Cj9MVQwIwYJ
+KoZIhvcNAQkVMRYEFHlVdPnUtuTCAiQoaZhnP/AKFMBNMC0GCSqGSIb3DQEJFDEg
+Hh4AcAAxADIARgByAGkAZQBuAGQAbAB5AE4AYQBtAGUwXjBOMAoGCCqFAwcBAQID
+BEDp4e22JmXdnvR0xA99yQuzQuJ8pxBeOpsLm2dZQqt3Fje5zqW1uk/7VOcfV5r2
+bKm8nsLOs2rPT8hBOoeAZvOIBAjGIUHw6IjG2QICCAA=
+' ]) {
+            my ($name, $pfx) = @$test;
+            my $cmd = "$openssl_bin pkcs12 -in $tmp.dat -passin file:$tmp.psw";
+            write_file("$tmp.dat", decode_base64($pfx));
+            write_file("$tmp.prv", scalar(run("$cmd -nodes -nocerts")));
+            is(run("$openssl_bin pkey -in $tmp.prv -pubout"), $pub, "RFC 9548 $name: key");
+            like(run("$cmd -nokeys"), qr/\Q$cert\E/, "RFC 9548 $name: certificate");
+        }
+    }
+};
+
 is(\@failed_commands, [], "exit codes of all the commands");
 
-unlink map { "$tmp$_" } qw(.cnf .dat .prv .pub .sig .req .crt .crl -A.prv -A.pub -B.prv -B.pub);
+unlink map { "$tmp$_" } qw(.cnf .dat .prv .pub .sig .req .crt .crl -A.prv -A.pub -B.prv -B.pub .psw);

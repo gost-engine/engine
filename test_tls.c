@@ -175,6 +175,81 @@ static void certgen(const char *algname, const char *paramset,
     ck->cert = x509ss;
 }
 
+/* Send records of len bytes in both directions */
+static void transfer(SSL *clientssl, SSL *serverssl, int len, int records)
+{
+    int i;
+
+    for (i = 0; i < records; i++) {
+        char pbuf[512], lbuf[512];
+
+        T(len <= (int)sizeof(pbuf));
+        memset(pbuf, 'c' + i % 16, sizeof(pbuf));
+        T(SSL_write(serverssl, pbuf, len) == len);
+        T(SSL_read(clientssl, lbuf, sizeof(lbuf)) == len);
+        T(memcmp(pbuf, lbuf, len) == 0);
+
+        memset(lbuf, 's' + i % 8, sizeof(lbuf));
+        T(SSL_write(clientssl, lbuf, len) == len);
+        T(SSL_read(serverssl, pbuf, sizeof(pbuf)) == len);
+        T(memcmp(pbuf, lbuf, len) == 0);
+    }
+}
+
+/* Process the messages of the handshake, there must be no data */
+static void process_handshake(SSL *ssl)
+{
+    unsigned char buf;
+    size_t readbytes;
+
+    T(!SSL_read_ex(ssl, &buf, sizeof(buf), &readbytes));
+    T(SSL_get_error(ssl, 0) == SSL_ERROR_WANT_READ);
+}
+
+/*
+ * A new handshake in the connection, the client or the server starts it. It is
+ * a full one from the client. From the server the client resumes the session:
+ * the master secret is the same, but the keys of the records are new.
+ */
+static void renegotiate(SSL *clientssl, SSL *serverssl, int from_server)
+{
+    SSL *starter = from_server ? serverssl : clientssl;
+    unsigned char before[SSL_MAX_MASTER_KEY_LENGTH];
+    unsigned char after[SSL_MAX_MASTER_KEY_LENGTH];
+    unsigned char peer[SSL_MAX_MASTER_KEY_LENGTH];
+    size_t len;
+    int i;
+
+    len = SSL_SESSION_get_master_key(SSL_get_session(clientssl), before, sizeof(before));
+    T(len == sizeof(before));
+
+    /* The client sends ClientHello, the server sends HelloRequest */
+    T(SSL_renegotiate(starter) == 1);
+    i = SSL_do_handshake(starter);
+    T(i == 1 || SSL_get_error(starter, i) == SSL_ERROR_WANT_READ);
+
+    /* More than enough for all the flights */
+    for (i = 0; i < 5; i++) {
+        process_handshake(serverssl);
+        process_handshake(clientssl);
+    }
+    T(SSL_is_init_finished(clientssl) && !SSL_renegotiate_pending(clientssl));
+    T(SSL_is_init_finished(serverssl) && !SSL_renegotiate_pending(serverssl));
+
+    T(SSL_session_reused(clientssl) == from_server);
+    T(SSL_session_reused(serverssl) == from_server);
+    len = SSL_SESSION_get_master_key(SSL_get_session(clientssl), after, sizeof(after));
+    T(len == sizeof(after));
+    len = SSL_SESSION_get_master_key(SSL_get_session(serverssl), peer, sizeof(peer));
+    T(len == sizeof(peer));
+    T((memcmp(before, after, sizeof(after)) == 0) == from_server);
+    T(memcmp(after, peer, sizeof(after)) == 0);
+
+    T(SSL_get_secure_renegotiation_support(clientssl) == 1);
+    T(SSL_get_secure_renegotiation_support(serverssl) == 1);
+    printf("Renegotiation: %s\n", from_server ? "server, resumed" : "client, full");
+}
+
 /* Non-blocking BIO test mechanic is based on sslapitest.c */
 int test(const char *algname, const char *paramset, const char *cipher)
 {
@@ -204,6 +279,10 @@ int test(const char *algname, const char *paramset, const char *cipher)
                        NULL);
     T(SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION));
     T(SSL_CTX_set_max_proto_version(sctx, TLS1_2_VERSION));
+    /* Off by default since OpenSSL 3.0 */
+    SSL_CTX_set_options(sctx, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+    /* To resume a session with a certificate of the client */
+    T(SSL_CTX_set_session_id_context(sctx, (const unsigned char *)"test", 4));
 
     /* The client has a certificate too, both parties verify the other one */
     T(cctx = SSL_CTX_new(TLS_client_method()));
@@ -280,20 +359,30 @@ int test(const char *algname, const char *paramset, const char *cipher)
     }
 
     /* Transfer some data. */
-    int i;
-    for (i = 0; i < 16; i++) {
-        char pbuf[512], lbuf[512];
+    transfer(clientssl, serverssl, 512, 16);
 
-        memset(pbuf, 'c' + i, sizeof(pbuf));
-        T(SSL_write(serverssl, pbuf, sizeof(pbuf)) == sizeof(pbuf));
-        T(SSL_read(clientssl, lbuf, sizeof(lbuf)) == sizeof(lbuf));
-        T(memcmp(pbuf, lbuf, sizeof(pbuf)) == 0);
+    /* RFC 5746: both parties have the renegotiation_info extension */
+    T(SSL_get_secure_renegotiation_support(clientssl) == 1);
+    T(SSL_get_secure_renegotiation_support(serverssl) == 1);
 
-        memset(lbuf, 's' + i, sizeof(lbuf));
-        T(SSL_write(clientssl, lbuf, sizeof(lbuf)) == sizeof(lbuf));
-        T(SSL_read(serverssl, pbuf, sizeof(pbuf)) == sizeof(pbuf));
-        T(memcmp(pbuf, lbuf, sizeof(pbuf)) == 0);
-    }
+    /*
+     * The renegotiation starts the numbers of the records and the keys again.
+     * Go over a change of the key of TLSTREE before and after it.
+     */
+    int records = 16;
+    if (cipher && strstr(cipher, "KUZNYECHIK"))
+        records = 64 + 2;
+    else if (cipher && strstr(cipher, "MAGMA"))
+        records = 4096 + 2;
+    transfer(clientssl, serverssl, 16, records);
+    renegotiate(clientssl, serverssl, 0);
+    if (cipher)
+        T(strcmp(SSL_get_cipher_name(clientssl), cipher) == 0);
+    transfer(clientssl, serverssl, 16, records);
+    renegotiate(clientssl, serverssl, 1);
+    if (cipher)
+        T(strcmp(SSL_get_cipher_name(clientssl), cipher) == 0);
+    transfer(clientssl, serverssl, 16, records);
 
     SSL_shutdown(clientssl);
     SSL_shutdown(serverssl);
