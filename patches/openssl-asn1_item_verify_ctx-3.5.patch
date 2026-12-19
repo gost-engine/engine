@@ -1,0 +1,49 @@
+Signatures of certificates, requests and CRLs with the digests of a
+provider, for OpenSSL 3.5.
+
+Upstream: https://github.com/openssl/openssl/pull/30206, commit e6c4b93dfcab
+"Change EVP_get_digestbynid to EVP_MD_fetch in a_verify and cms_sd". It is in
+OpenSSL 4.1 and newer, there is no backport to 3.5.
+
+This is not a copy of that commit. Differences:
+
+- EVP_get_digestbynid() is still the first, for the digests of an engine;
+  EVP_MD_fetch() is called only if it finds nothing;
+- the digest is fetched from the default library context, upstream uses the
+  context and the properties of the caller;
+- the changes of crypto/cms/cms_sd.c are not included.
+
+diff --git a/openssl/crypto/asn1/a_verify.c b/openssl/crypto/asn1/a_verify.c
+index 55f86ee83..0a09bfd66 100644
+--- a/openssl/crypto/asn1/a_verify.c
++++ b/openssl/crypto/asn1/a_verify.c
+@@ -113,6 +113,7 @@ int ASN1_item_verify_ctx(const ASN1_ITEM *it, const X509_ALGOR *alg,
+     EVP_MD_CTX *ctx)
+ {
+     EVP_PKEY *pkey;
++    EVP_MD *fetched_type = NULL;
+     unsigned char *buf_in = NULL;
+     int ret = -1, inl = 0;
+     int mdnid, pknid;
+@@ -180,6 +181,13 @@ int ASN1_item_verify_ctx(const ASN1_ITEM *it, const X509_ALGOR *alg,
+ 
+             if (mdnid != NID_undef) {
+                 type = EVP_get_digestbynid(mdnid);
++                if (type == NULL) {
++                    const char *mdname = OBJ_nid2sn(mdnid);
++
++                    if (mdname != NULL)
++                        fetched_type = EVP_MD_fetch(NULL, mdname, NULL);
++                    type = fetched_type;
++                }
+                 if (type == NULL) {
+                     ERR_raise_data(ERR_LIB_ASN1,
+                         ASN1_R_UNKNOWN_MESSAGE_DIGEST_ALGORITHM,
+@@ -221,6 +229,7 @@ int ASN1_item_verify_ctx(const ASN1_ITEM *it, const X509_ALGOR *alg,
+     }
+     ret = 1;
+ err:
++    EVP_MD_free(fetched_type);
+     OPENSSL_clear_free(buf_in, inll);
+     return ret;
+ }

@@ -1,0 +1,57 @@
+Security bits of the signatures with the digests of a provider, for
+OpenSSL 3.5.
+
+Upstream: https://github.com/openssl/openssl/pull/30888, commit b9ab1f3c0130
+"Use EVP_MD_fetch() instead of EVP_get_digestbynid() in X509/TLS paths". It
+is in OpenSSL 4.1 and newer, there is no backport to 3.5.
+
+This is not a copy of that commit. Differences:
+
+- EVP_get_digestbynid() is still the first, for the digests of an engine;
+  EVP_MD_fetch() is called only if it finds nothing;
+- the digest is fetched from the default library context, upstream uses the
+  context and the properties of the certificate;
+- the change of ssl/statem/statem_clnt.c is in openssl-tls1.2-3.5.patch;
+- the change of crypto/x509/x509_vfy.c (stapled OCSP responses) is not
+  needed, OpenSSL 3.5 does not have that code.
+
+diff --git a/openssl/crypto/x509/x509_set.c b/openssl/crypto/x509/x509_set.c
+index e6912748c..a02182555 100644
+--- a/openssl/crypto/x509/x509_set.c
++++ b/openssl/crypto/x509/x509_set.c
+@@ -213,6 +213,7 @@ static int x509_sig_info_init(X509_SIG_INFO *siginf, const X509_ALGOR *alg,
+     const ASN1_STRING *sig, const EVP_PKEY *pubkey)
+ {
+     int pknid, mdnid, md_size;
++    EVP_MD *fetched_md = NULL;
+     const EVP_MD *md;
+     const EVP_PKEY_ASN1_METHOD *ameth;
+ 
+@@ -275,14 +276,25 @@ static int x509_sig_info_init(X509_SIG_INFO *siginf, const X509_ALGOR *alg,
+         break;
+     default:
+         /* Security bits: half number of bits in digest */
+-        if ((md = EVP_get_digestbynid(mdnid)) == NULL) {
++        md = EVP_get_digestbynid(mdnid);
++        if (md == NULL) {
++            const char *mdname = OBJ_nid2sn(mdnid);
++
++            if (mdname != NULL)
++                fetched_md = EVP_MD_fetch(NULL, mdname, NULL);
++            md = fetched_md;
++        }
++        if (md == NULL) {
+             ERR_raise(ERR_LIB_X509, X509_R_ERROR_GETTING_MD_BY_NID);
+             return 0;
+         }
+         md_size = EVP_MD_get_size(md);
+-        if (md_size <= 0)
++        if (md_size <= 0) {
++            EVP_MD_free(fetched_md);
+             return 0;
++        }
+         siginf->secbits = md_size * 4;
++        EVP_MD_free(fetched_md);
+         break;
+     }
+     switch (mdnid) {

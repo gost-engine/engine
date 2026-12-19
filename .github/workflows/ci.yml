@@ -7,13 +7,13 @@ on:
         - cron: '0 2 * * 0'
 
 env:
-    OPENSSL_BRANCH: openssl-3.6.0
+    OPENSSL_BRANCH: openssl-3.5.10
     USE_RPATH: yes
     PATCH_OPENSSL: 0
     GOST_PROVIDER_ENABLE_ONLINE_TESTS: 1
 
 jobs:
-    gcc-engine-openssl-3-6-0:
+    gcc-engine-openssl-3-5-10:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -26,7 +26,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    clang-engine-openssl-3-6-0:
+    clang-engine-openssl-3-5-10:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -39,7 +39,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    macos-engine-openssl-3-6-0:
+    macos-engine-openssl-3-5-10:
         runs-on: macos-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -53,7 +53,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    gcc-provider-openssl-3-6-0-patch:
+    gcc-provider-openssl-3-5-10-patch:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -67,7 +67,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    clang-provider-openssl-3-6-0-patch:
+    clang-provider-openssl-3-5-10-patch:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -83,7 +83,7 @@ jobs:
             - run: .github/script.sh
 
     # No ASAN here: the build that the users have, without the sanitizers.
-    gcc-provider-openssl-3-6-0-patch-noasan:
+    gcc-provider-openssl-3-5-10-patch-noasan:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -96,7 +96,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    macos-provider-openssl-3-6-0-patch:
+    macos-provider-openssl-3-5-10-patch:
         runs-on: macos-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
@@ -178,7 +178,7 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    gcc-openssl-3-6-0-x86:
+    gcc-openssl-3-5-10-x86:
         runs-on: ubuntu-latest
         if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         env:

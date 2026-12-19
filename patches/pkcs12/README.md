@@ -9,15 +9,15 @@ environment is covered in
 
 ## Patches
 
-### `openssl-pkcs12-provider-pbe-{3.4,3.6,4.0}.patch`
+### `openssl-pkcs12-provider-pbe-{3.4,3.5,3.6,4.0}.patch`
 
-Three per-version patches that close the libcrypto gaps which block
+Four per-version patches that close the libcrypto gaps which block
 RFC 9337 / 9548 PKCS#12 export with GOST symmetric ciphers from a
 provider. Required on OpenSSL 4.0 (engine API removed from
 `apps/pkcs12.c`) and on 3.x when the provider config is loaded
 explicitly.
 
-The three patches apply the same conceptual changes adjusted to per-
+The four patches apply the same conceptual changes adjusted to per-
 release line numbers; functionally they are the same set of fallback
 hunks. The hunks themselves:
 
@@ -26,7 +26,6 @@ hunks. The hunks themselves:
 | `crypto/evp/digest.c`         | `set_legacy_nid` `OBJ_txt2nid` fallback                    | Provider-only digests resolve a NID via OID/SN when no legacy `EVP_add_digest` ran                                    |
 | `crypto/evp/evp_enc.c`        | `set_legacy_nid` `OBJ_txt2nid` fallback                    | Symmetric: provider-only ciphers resolve a NID even without legacy `EVP_add_cipher`                                   |
 | `crypto/evp/evp_enc.c`        | `EVP_CTRL_PBE_PRF_NID` → `pbe-prf-nid` `OSSL_PARAM`        | `PKCS5_pbe2_set_iv_ex` can read the PRF NID from a provider ctx (else PRF fell back to `NID_hmacWithSHA256`)          |
-| `crypto/evp/evp_lib.c`        | `evp_cipher_param_to_asn1_ex` / `..._asn1_to_param_ex`     | Provider with custom AlgorithmIdentifier shape (RFC 9337 §7.3 SEQUENCE { ukm }) gets a path to inject its DER         |
 | `crypto/evp/evp_lib.c`        | `evp_cipher_cache_constants` `cipher-with-mac` slot        | Providers can advertise `EVP_CIPH_FLAG_CIPHER_WITH_MAC` for the trailing-tag flow in `PKCS12_pbe_crypt_ex` (INACTIVE)   |
 | `crypto/pkcs12/p12_decr.c`    | `PKCS12_pbe_crypt_ex` `mac_len` fallback                   | Picks up `mac_len` from the ctrl rc when the libcrypto provider translation drops the engine's `*(int *)ptr` overload (INACTIVE) |
 
@@ -49,11 +48,14 @@ provider.
 
 ## Application order
 
+The patch for 3.5 is for 3.5.10 and needs no other patch; CI applies it
+(`.github/before_script.sh`), the docker environment below has no 3.5.
+
 `docker/dev_pkcs12/scripts/entrypoint.sh` applies the patches
 automatically on first container start, against the mounted OpenSSL
 source under `docker/dev_pkcs12/openssl/{3.4.0,3.6.0,4.0.0}/`:
 
-1. **3.6 only** — `../openssl-tls1.3.patch` (`git apply -p2`) is
+1. **3.6 only** — `../openssl-tls1.3-3.6.patch` (`git apply -p2`) is
    applied first as a prerequisite. The 3.6 pkcs12 patch was
    captured against a tree with the upstream TLS 1.3 changes
    already in place; without those, the `evp_enc.c` hunks fail to

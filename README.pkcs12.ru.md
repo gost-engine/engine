@@ -202,7 +202,7 @@ Provider-режим для RFC 9337/9548 требует патча libcrypto
 `patches/pkcs12/openssl-pkcs12-provider-pbe-${MAJOR}.${MINOR}.patch` —
 без него `openssl pkcs12 -export` под `provider.cnf` падает с
 `cipher has no object identifier`. Поставляются варианты для
-OpenSSL 3.4, 3.6 и 4.0.
+OpenSSL 3.4, 3.5, 3.6 и 4.0.
 
 Описание по хункам и пошаговая инструкция по наложению —
 в [`patches/pkcs12/README.ru.md`](patches/pkcs12/README.ru.md).

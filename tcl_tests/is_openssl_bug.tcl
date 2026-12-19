@@ -8,7 +8,7 @@ namespace eval is_openssl_bug {
 		set is_affected_version 0
 
 		set openssl_ver [exec $OPENSSL_APP version]
-		# Fixed in OpenSSL 4.1, and by the patches for 3.6.0 and 4.0.0
+		# Fixed in OpenSSL 4.1, and by the patches for 3.5, 3.6.0 and 4.0.0
 		if {[regexp {^OpenSSL (3\.|4\.0\.0)} $openssl_ver]} {
 			if {![info exists ::env(TLS13_PATCHED_OPENSSL)] || $::env(TLS13_PATCHED_OPENSSL) != 1} {
 				set is_affected_version 1
