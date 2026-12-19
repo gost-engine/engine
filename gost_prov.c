@@ -16,6 +16,7 @@
 #include "gost_prov_mac.h"
 #include "gost_cryptopro_keybag.h"
 #include "gost_lcl.h"
+#include "gost_lsan.h"
 #include "prov/err.h"           /* libprov err functions */
 
 /*********************************************************************
@@ -148,6 +149,7 @@ static void gost_teardown(void *vprovctx)
     gost_param_free();
     free_cached_groups();
     provider_ctx_free(vprovctx);
+    GOST_LEAK_CHECK();
 }
 
 int gost_prov_get_capabilities(void *provctx, const char *capability,

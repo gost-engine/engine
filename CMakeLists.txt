@@ -301,6 +301,7 @@ set(GOST_EC_SOURCE_FILES
         gost_ec_modinv.c
         gost_ec_modinv.h
         gost_value_barrier.h
+        gost_lsan.h
         gost_visibility.h
         gost_ecp_hw.h
         gost_simd_wipe.h

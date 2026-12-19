@@ -16,6 +16,7 @@
 #include <openssl/obj_mac.h>
 #include "e_gost_err.h"
 #include "gost_lcl.h"
+#include "gost_lsan.h"
 #include "gost-engine.h"
 #include "gost_eng_ameth.h"
 #include "gost_eng_digest.h"
@@ -329,6 +330,7 @@ static int gost_engine_destroy(ENGINE* e) {
     ERR_unload_GOST_strings();
 # endif
 
+    GOST_LEAK_CHECK();
     return 1;
 }
 
