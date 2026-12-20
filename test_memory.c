@@ -53,19 +53,33 @@ static int secrets_found;
 
 /* OpenSSL itself leaves keys in the blocks freed by its PEM and DER code */
 static const char *const openssl_files[] = {
-    "crypto/evp/encode.c", "decode_pem2der.c", "decode_spki2typespki.c"
+    "encode.c", "decode_pem2der.c", "decode_spki2typespki.c"
 };
+
+/* |file| is a path with '/' or, on Windows, with '\\' */
+static int is_openssl_file(const char *file)
+{
+    const char *name = file;
+    size_t i;
+
+    if (file == NULL)
+        return 0;
+    for (; *file != '\0'; file++)
+        if (*file == '/' || *file == '\\')
+            name = file + 1;
+    for (i = 0; i < sizeof(openssl_files) / sizeof(openssl_files[0]); i++)
+        if (strcmp(name, openssl_files[i]) == 0)
+            return 1;
+    return 0;
+}
 
 static void check_block(const unsigned char *p, size_t len, const char *file,
                         int line)
 {
     size_t i, j, k;
 
-    if (secret == NULL)
+    if (secret == NULL || is_openssl_file(file))
         return;
-    for (i = 0; file != NULL && i < sizeof(openssl_files) / sizeof(openssl_files[0]); i++)
-        if (strstr(file, openssl_files[i]) != NULL)
-            return;
     for (i = 0; i + WINDOW <= len; i++) {
         for (j = 0; j + WINDOW <= secret_len; j++) {
             /* numbers are in the reverse order */
