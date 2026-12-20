@@ -86,19 +86,31 @@ sub https_get {
 # How long to wait for a server: for the connection and for the first answer
 my $probe_timeout = 10;
 
-# A usual ClientHello of TLS 1.2, without GOST algorithms
+# A ClientHello with the GOST algorithms of |version|: '1.2' or '1.3'. A
+# server can answer a usual one and be silent to this: the GOST part behind
+# its front end does not work.
 sub _client_hello {
-    my ($host) = @_;
+    my ($host, $version) = @_;
     my $ext = sub { pack("n n/a*", @_) };
+    my $list = sub { pack("n/a*", pack("n*", @_)) };
+    # GC256A ... GC512C
+    my $groups = $list->(0x22 .. 0x28);
+    # RFC 9367 and the codes of TLS 1.2 (RFC 9189)
+    my @sigalgs = (0x0709 .. 0x070f, $version eq '1.2' ? (0xeeee, 0xefef, 0xeded) : ());
+    my @ciphers = $version eq '1.2'
+        ? (0xc100, 0xc101, 0xc102, 0x0081, 0xff85)
+        : (0xc103, 0xc104, 0xc105, 0xc106);
     my $extensions = join('',
         # a server name cannot be an address
         $host =~ /^[\d.]+$|:/ ? () : $ext->(0, pack("n/a*", pack("C n/a*", 0, $host))),
-        $ext->(10, pack("n/a*", pack("n*", 23, 24))),         # P-256, P-384
-        $ext->(11, pack("C/a*", "\0")),
-        $ext->(13, pack("n/a*", pack("n*", 0x0403, 0x0804, 0x0401))));
+        $ext->(10, $groups),
+        $ext->(13, $list->(@sigalgs)),
+        # TLS 1.3: no key share, the server asks for one (HelloRetryRequest)
+        $version eq '1.3' ? ($ext->(43, pack("C/a*", pack("n", 0x0304))),
+                             $ext->(51, pack("n/a*", ''))) : ());
     my $hello = pack("n a32 C/a* n/a* C/a* n/a*", 0x0303,
         join('', map { chr(int(rand(256))) } 1 .. 32), '',
-        pack("n*", 0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009c, 0x002f), "\0", $extensions);
+        pack("n*", @ciphers), "\0", $extensions);
     my $handshake = pack("C C n/a*", 1, 0, $hello);
     return pack("C n n/a*", 22, 0x0301, $handshake);
 }
@@ -107,7 +119,7 @@ sub _client_hello {
 # GOST is used here, so an error or a hang of our code is not taken for a
 # silent server. Any answer is good: an alert, a closed connection.
 sub server_is_silent {
-    my ($host, $port) = @_;
+    my ($host, $port, $version) = @_;
 
     my $socket = IO::Socket::IP->new(
         PeerHost => $host,
@@ -116,10 +128,11 @@ sub server_is_silent {
         Timeout => $probe_timeout
     ) or return "no connection: " . ($@ || $!);
     local $SIG{PIPE} = 'IGNORE';
-    $socket->syswrite(_client_hello($host));
+    $socket->syswrite(_client_hello($host, $version));
     my $answer = IO::Select->new($socket)->can_read($probe_timeout);
     close $socket;
-    return $answer ? undef : "connected, but there is no answer in $probe_timeout seconds";
+    return $answer ? undef
+        : "connected, but there is no answer to a GOST ClientHello of TLS $version in $probe_timeout seconds";
 }
 
 # The output of the tests that pass is not shown in the CI. The warnings go to
@@ -135,14 +148,15 @@ sub warn_skipped {
 }
 
 # Returns why the tests with the server have to be skipped, undef if they do
-# not. With |again| a server that did respond is asked once more.
+# not. |version| of TLS: '1.2' or '1.3'. With |again| a server that did
+# respond is asked once more.
 my %silent;
 sub skip_server {
-    my ($host, $port, $again) = @_;
+    my ($host, $port, $version, $again) = @_;
     my $server = "$host:$port";
 
     if (!exists $silent{$server} || ($again && !defined $silent{$server})) {
-        my $reason = server_is_silent($host, $port);
+        my $reason = server_is_silent($host, $port, $version);
         $silent{$server} = defined $reason ? "$server does not respond ($reason)" : undef;
         warn_skipped("TLS tests are skipped: $silent{$server}") if defined $reason;
     }

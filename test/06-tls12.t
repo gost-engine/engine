@@ -25,7 +25,7 @@ plan tests => scalar @tests;
 
 for my $t (@tests) { SKIP: {
     # An outage of the server is not an error of ours
-    my $silent = Utils::skip_server($t->{host}, $t->{port});
+    my $silent = Utils::skip_server($t->{host}, $t->{port}, '1.2');
     skip($silent) if $silent;
 
     my @cmd = (
@@ -35,6 +35,9 @@ for my $t (@tests) { SKIP: {
         "-cert", $t->{cert},
         "-key", $t->{key},
         "-no_ign_eof",
+        # the steps of the handshake go to stderr, it is not buffered: the
+        # log shows where it stopped if s_client is killed
+        "-state",
     );
 
     my $cmdline = join(" ", @cmd);
@@ -50,7 +53,7 @@ for my $t (@tests) { SKIP: {
         and ($output =~ /HTTP\/1\.[01] \d{3}/m)) {
         $success = 1;
     }
-    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, 1)) {
+    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, '1.2', 1)) {
         diag($output);
         skip($silent);
     }

@@ -37,12 +37,12 @@ plan tests => scalar @tests;
 
 for my $t (@tests) { SKIP: {
     # An outage of the server is not an error of ours
-    my $silent = Utils::skip_server($t->{host}, $t->{port});
+    my $silent = Utils::skip_server($t->{host}, $t->{port}, '1.3');
     skip($silent) if $silent;
 
     my @cmd = (
         $openssl_bin, "s_client",
-        "-connect", "$t->{host}:$t->{port}", "-tls1_3", "-no_ign_eof",
+        "-connect", "$t->{host}:$t->{port}", "-tls1_3", "-no_ign_eof", "-state",
         "-ciphersuites", $t->{ciphersuite},
         "-curves", $t->{curve},
         "-sigalgs", $t->{sigalg},
@@ -81,7 +81,7 @@ for my $t (@tests) { SKIP: {
         $success = (($status == ProcessInteractor::STATUS_OK)
               and ($output =~ /Connection: close/m));
     }
-    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, 1)) {
+    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, '1.3', 1)) {
         diag($output);
         skip($silent);
     }
