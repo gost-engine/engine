@@ -193,8 +193,9 @@ int gost_kimp15(OSSL_LIB_CTX *libctx,
         goto err;
     }
 
-    if (expkeylen > sizeof(out)) {
-        GOSTerr(GOST_F_GOST_KIMP15, ERR_R_INTERNAL_ERROR);
+    /* the key and its MAC, they come from the peer */
+    if (expkeylen != shared_len + mac_len) {
+        GOSTerr(GOST_F_GOST_KIMP15, GOST_R_INVALID_BUFFER_SIZE);
         goto err;
     }
 

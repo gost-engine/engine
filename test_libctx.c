@@ -355,7 +355,28 @@ static const unsigned char keybag[] = {
     0x9e, 0x02, 0x89, 0xb4, 0x28, 0x1a
 };
 
-static void read_keybag(const struct context *c)
+/* The same with a key of 512 bits: 01..40 */
+static const unsigned char keybag_512[] = {
+    0x2a, 0xfa, 0x81, 0x56, 0xd6, 0x7b, 0x75, 0x48, 0xc7, 0xea, 0xd3, 0x9b,
+    0x76, 0x44, 0x7f, 0x5c, 0x2c, 0x94, 0x1c, 0x34, 0x6d, 0x3a, 0xb3, 0x2c,
+    0x83, 0x9a, 0x22, 0x10, 0xa8, 0xe4, 0xc1, 0xa4, 0xf7, 0x54, 0xa0, 0x8c,
+    0xf2, 0x67, 0xe9, 0xc9, 0x6c, 0xbb, 0x23, 0x0b, 0x0c, 0xce, 0xc4, 0xb8,
+    0xdc, 0xfb, 0x93, 0x35, 0xfd, 0xe0, 0x93, 0xa6, 0xce, 0xc0, 0x7d, 0x1e,
+    0xf0, 0xfc, 0x51, 0x14, 0x7c, 0xbd, 0x84, 0xbf, 0xea, 0x94, 0x4d, 0x8f,
+    0x24, 0x38, 0x47, 0xb1, 0xa3, 0xbd, 0xad, 0x7b, 0x43, 0x25, 0x34, 0x4d,
+    0x82, 0xc0, 0xb4, 0x40, 0x54, 0x80, 0xb3, 0x5e, 0xf8, 0xee, 0xd7, 0x4f,
+    0x70, 0xe2, 0xc5, 0x56, 0xf8, 0xc1, 0xa7, 0x5e, 0xb4, 0x35, 0x51, 0x72,
+    0xb7, 0xfa, 0x0e, 0x2a, 0x52, 0xf7, 0x44, 0xbb, 0x57, 0xd9, 0x42, 0xde,
+    0xeb, 0xec, 0x53, 0x06, 0xe9, 0xd1, 0x9d, 0xd2, 0xa4, 0xae, 0x08, 0xef,
+    0x44, 0x3e, 0x4b, 0x52, 0x56, 0x79, 0xb8, 0x1a, 0x2b, 0x2b, 0x77, 0xa8,
+    0x03, 0x14, 0x58, 0xf2, 0xdb, 0x49, 0xef, 0x0d, 0x82, 0x61, 0x67, 0xa0,
+    0x6a, 0xb7, 0x58, 0x96, 0x5b, 0x90, 0xa5
+};
+
+/* Returns the length of the decrypted key, 0 for an error */
+static int decrypt_keybag(const struct context *c, const char *password,
+                          const unsigned char *in, size_t inlen,
+                          unsigned char out[512])
 {
     /* SEQUENCE { OCTET STRING salt, INTEGER 5 } */
     static const unsigned char pbe_params[] = {
@@ -363,25 +384,74 @@ static void read_keybag(const struct context *c)
         0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x02, 0x01, 0x05
     };
     const unsigned char *p = pbe_params;
-    unsigned char out[512], key[32];
+    unsigned char *copy;
     EVP_CIPHER_CTX *ctx;
     ASN1_OBJECT *pbe;
     ASN1_TYPE *type;
-    int i, len = 0;
+    int ret, len = 0;
 
-    for (i = 0; i < (int)sizeof(key); i++)
-        key[i] = (unsigned char)(i + 1);
+    /* the exact size, for the memory checkers */
+    T(copy = OPENSSL_memdup(in, inlen));
     T(pbe = OBJ_txt2obj("1.2.840.113549.1.12.1.80", 1));
     T(type = d2i_ASN1_TYPE(NULL, &p, sizeof(pbe_params)));
     T(ctx = EVP_CIPHER_CTX_new());
-    T(EVP_PBE_CipherInit_ex(pbe, "password", 8, type, ctx, 0, c->libctx,
-                            NULL) > 0);
-    T(EVP_DecryptUpdate(ctx, out, &len, keybag, sizeof(keybag)) > 0);
-    /* PrivateKeyInfo, the key is the last */
-    T(len > 32 && memcmp(out + len - 32, key, 32) == 0);
+    T(EVP_PBE_CipherInit_ex(pbe, password, (int)strlen(password), type, ctx, 0,
+                            c->libctx, NULL) > 0);
+    ret = EVP_DecryptUpdate(ctx, out, &len, copy, (int)inlen) > 0 ? len : 0;
     EVP_CIPHER_CTX_free(ctx);
     ASN1_TYPE_free(type);
     ASN1_OBJECT_free(pbe);
+    OPENSSL_free(copy);
+    return ret;
+}
+
+static void read_keybag(const struct context *c)
+{
+    unsigned char out[512], key[64];
+    int i, len;
+
+    for (i = 0; i < (int)sizeof(key); i++)
+        key[i] = (unsigned char)(i + 1);
+    /* PrivateKeyInfo, the key is the last */
+    len = decrypt_keybag(c, "password", keybag, sizeof(keybag), out);
+    T(len > 32 && memcmp(out + len - 32, key, 32) == 0);
+    len = decrypt_keybag(c, "password", keybag_512, sizeof(keybag_512), out);
+    T(len > 64 && memcmp(out + len - 64, key, 64) == 0);
+}
+
+/*
+ * Damaged keybags: an error or another key, but nothing else (it is for the
+ * memory checkers mostly). There is no MAC that could find every change.
+ */
+static void test_damaged_keybags(void)
+{
+    static const struct {
+        const unsigned char *data;
+        size_t len;
+    } bags[] = {
+        { keybag, sizeof(keybag) }, { keybag_512, sizeof(keybag_512) }
+    };
+    unsigned char out[512], copy[sizeof(keybag_512)];
+    struct context c;
+    size_t i, j;
+    int bit;
+
+    context_load(&c);
+    for (i = 0; i < sizeof(bags) / sizeof(bags[0]); i++) {
+        T(decrypt_keybag(&c, "Password", bags[i].data, bags[i].len, out) == 0);
+        for (j = 1; j < bags[i].len; j++)
+            T(decrypt_keybag(&c, "password", bags[i].data, j, out) == 0);
+        for (j = 0; j < bags[i].len; j++) {
+            for (bit = 0; bit < 8; bit++) {
+                memcpy(copy, bags[i].data, bags[i].len);
+                copy[j] ^= 1 << bit;
+                decrypt_keybag(&c, "password", copy, bags[i].len, out);
+            }
+        }
+        ERR_clear_error();
+    }
+    context_free(&c);
+    printf("damaged keybags: no crash\n");
 }
 
 static void test_own_context(void)
@@ -640,6 +710,7 @@ int main(void)
     test_free_order(0);
     test_free_order(1);
     test_own_context();
+    test_damaged_keybags();
     test_generator();
     test_gost_generator();
     test_no_generator();

@@ -6,7 +6,7 @@ my $target = $ARGV[0];
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' – expected one of @valid_target");
 }
-plan(4);
+plan(5);
 use Cwd 'abs_path';
 
 # prepare data for 
@@ -428,6 +428,63 @@ subtest 'key transport' => sub {
     unlink "wrapped.bin";
     unlink "unwrapped.bin";
     unlink "session.bin";
+};
+
+# All the formats of a private key in PKCS#8 that the module can read, the
+# value of the key is 01 02 03 ... in all of them
+subtest 'formats of private keys' => sub {
+    my $len = sub {
+        my ($n) = @_;
+        return $n < 0x80 ? pack("C", $n) : $n < 0x100 ? pack("CC", 0x81, $n) : pack("Cn", 0x82, $n);
+    };
+    my $der = sub { my ($tag, $data) = @_; return pack("C", $tag) . $len->(length($data)) . $data; };
+    # [ name, length, AlgorithmIdentifier, key / mask1, key / mask1 / mask2 ],
+    # the division is modulo q. The masks are 21 22 23 ... and 41 42 43 ...
+    my @keys = (
+        [ 'gost2012_256', 32, '301f06082a85030701010101301306072a85030202230106082a85030701010202',
+          '670d629e32cf4a85379fed93b4eb2f1fa906e9af88a4026d0ffdde7da32f9e16',
+          '58ecef1d682af5bba69c2d8c2326651dd670a244a1116b3424c9a79ffc0955b5' ],
+        [ 'gost2012_512', 64, '302106082a85030701010102301506092a850307010201020106082a85030701010203',
+          'c395e709c93405b976d7949dc588d532b3a6a67c099b06ffa014c0d45245a414' .
+          'aa690cc1ae8ff7a73628f3df963fba1a6b904b037ee81ff838aa08f7b7a55d0b',
+          '75ba4e12ac0db755f500ac056f3a052b71643ea4acc363e36b5d0b1a938409cd' .
+          '50aad7ea16d5cabf489446fb3446e084efa5cf01208f60d2f8d45ad466f417a2' ],
+    );
+    plan(@keys * (6 + ($target eq 'provider' ? 2 : 0)));
+    foreach my $test (@keys) {
+        my ($alg, $size, $algid, $masked, $masked_twice) = @$test;
+        my $key = pack("C*", 1 .. $size);
+        my $mask1 = pack("C*", 0x21 .. 0x20 + $size);
+        my $mask2 = pack("C*", 0x41 .. 0x40 + $size);
+        ($masked, $masked_twice) = map { pack("H*", $_) } ($masked, $masked_twice);
+        my $text = uc(unpack("H*", reverse($key)));
+        my $read = sub {
+            my ($value, $args) = @_;
+            open my $f, ">:raw", "format.der" or die "format.der: $!";
+            print $f $der->(0x30, "\x02\x01\x00" . pack("H*", $algid) . $der->(0x04, $value));
+            close $f;
+            return scalar(`$openssl_bin pkey -inform DER -in format.der $args`);
+        };
+        # [ name, value ]
+        foreach my $format ([ 'little-endian', $key ],
+                            [ 'with a mask', $masked . $mask1 ],
+                            [ 'with two masks', $masked_twice . $mask1 . $mask2 ],
+                            [ 'OCTET STRING', $der->(0x04, $key) ],
+                            [ 'INTEGER', $der->(0x02, scalar(reverse($key))) ],
+                            # the public key is not used
+                            [ 'MaskedKey', $der->(0x30, $der->(0x04, $masked . $mask1) . $der->(0x04, "")) ]) {
+            my ($name, $value) = @$format;
+            like($read->($value, "-text -noout"), qr/^Private key: \Q$text\E$/m, "$alg: $name");
+        }
+        # The check of keys: there is none in the engine interface
+        if ($target eq 'provider') {
+            like($read->($key, "-check -noout 2>&1"), qr/Key is valid/, "$alg: check of the key pair");
+            $read->($key, "-pubout -out format.pub");
+            like(`$openssl_bin pkey -pubin -in format.pub -pubcheck -noout 2>&1`, qr/Key is valid/,
+                "$alg: check of the public key");
+        }
+    }
+    unlink "format.der", "format.pub";
 };
 
 # Ciphers of OpenSSL must work as usual when the module is loaded: a patch

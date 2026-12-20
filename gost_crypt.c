@@ -1694,6 +1694,10 @@ static int gost89_get_asn1_parameters(GOST_cipher_ctx *ctx, ASN1_TYPE *params)
 
     gcp = d2i_GOST_CIPHER_PARAMS(NULL, (const unsigned char **)&p,
                                  ASN1_STRING_length(params->value.sequence));
+    if (gcp == NULL) {
+        GOSTerr(GOST_F_GOST89_GET_ASN1_PARAMETERS, EVP_R_DECODE_ERROR);
+        return -1;
+    }
 
     len = ASN1_STRING_length(gcp->iv);
     if (len != GOST_cipher_ctx_iv_length(ctx)) {

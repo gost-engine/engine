@@ -275,6 +275,12 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		  goto err;
   }
 
+	/* It is optional in CMS; the IV of the key wrap starts at the byte 24 */
+	if (ukm == NULL || ASN1_STRING_length(ukm) != 32) {
+		GOSTerr(GOST_F_GOST_CMS_SET_KARI_SHARED_INFO, GOST_R_UKM_NOT_SET);
+		goto err;
+	}
+
 	if (EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
 		ASN1_STRING_length(ukm), (void *)ASN1_STRING_get0_data(ukm)) <= 0)
 			goto err;
@@ -811,6 +817,12 @@ int internal_priv_decode(EC_KEY *ec, int *key_type,
         return 0;
     }
 
+    /* Zero is a multiple of the length too: there would be no key to read */
+    if (priv_len <= 0) {
+        GOSTerr(GOST_F_PRIV_DECODE_GOST, EVP_R_DECODE_ERROR);
+        return 0;
+    }
+
     if (priv_len % expected_key_len == 0) {
         /* Key is not wrapped but masked */
         pk_num = internal_unmask_priv_key(ec, pkey_buf, expected_key_len,
@@ -847,7 +859,7 @@ int internal_priv_decode(EC_KEY *ec, int *key_type,
         }
 
         priv_len = ASN1_STRING_length(mgk->masked_priv_key);
-        if (priv_len % expected_key_len) {
+        if (priv_len <= 0 || priv_len % expected_key_len) {
             MASKED_GOST_KEY_free(mgk);
             GOSTerr(GOST_F_PRIV_DECODE_GOST, EVP_R_DECODE_ERROR);
             return 0;

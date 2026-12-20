@@ -12,7 +12,7 @@ my $target = $ARGV[0] // '';
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' - expected one of @valid_target");
 }
-plan(14);
+plan(16);
 use Cwd 'abs_path';
 use File::Basename 'dirname';
 use File::Spec;
@@ -191,6 +191,74 @@ subtest 'block ciphers' => sub {
         write_file("$tmp.dat", pack("H*", $cipher));
         is_output(enc_cmd($alg, $key, $iv) =~ s/ -e / -d /r, $plain, "$name: $alg decrypt");
     }
+};
+
+# The examples of the modes with feedback have an IV of two blocks or more (m
+# is larger than n), OpenSSL has an IV of one block. A block depends then only
+# on the block m/n positions before it: the message is several independent
+# ones, each with a block of the IV and every (m/n)th block of the data.
+sub enc_chains {
+    my ($cmd, $block, $iv, $data) = @_;
+    my @iv = unpack("(H" . 2 * $block . ")*", pack("H*", $iv));
+    my @data = unpack("(H" . 2 * $block . ")*", pack("H*", $data));
+    foreach my $chain (0 .. $#iv) {
+        my @pos = grep { $_ % @iv == $chain } 0 .. $#data;
+        write_file("$tmp.dat", pack("H*", join('', @data[@pos])));
+        @data[@pos] = unpack("(H" . 2 * $block . ")*", run($cmd->($iv[$chain])));
+    }
+    return join('', @data);
+}
+
+# Reverses the bytes of every block
+sub reverse_blocks {
+    my ($block, $hex) = @_;
+    return join('', map { unpack("H*", reverse($_)) } unpack("(a$block)*", pack("H*", $hex)));
+}
+
+subtest 'block ciphers with feedback' => sub {
+    my $kuznyechik_iv = '1234567890abcef0a1b2c3d4e5f00112' . '23344556677889901213141516171819';
+    # [ name, algorithm, ciphertext ]
+    my @kuznyechik = (
+        [ 'A.1.3', 'kuznyechik-ofb',
+          '81800a59b1842b24ff1f795e897abd95' . 'ed5b47a7048cfab48fb521369d9326bf' .
+          '66a257ac3ca0b8b1c80fe7fc10288a13' . '203ebbc066138660a0292243f6903150' ],
+        [ 'A.1.4', 'kuznyechik-cbc',
+          '689972d4a085fa4d90e52e3d6d7dcc27' . '2826e661b478eca6af1e8e448d5ea5ac' .
+          'fe7babf1e91999e85640e8b0f49d90d0' . '167688065a895c631a2d9a1560b63970' ],
+        [ 'A.1.5', 'kuznyechik-cfb',
+          '81800a59b1842b24ff1f795e897abd95' . 'ed5b47a7048cfab48fb521369d9326bf' .
+          '79f2a8eb5cc68d38842d264e97a238b5' . '4ffebecd4e922de6c75bd9dd44fbf4d1' ],
+    );
+    # Magma with another mode, IV of three blocks
+    my @magma_cbc = ('1234567890abcdef' . '234567890abcdef1' . '34567890abcdef12',
+                     '96d1b05eea683919' . 'aff76129abb937b9' . '5058b4a1c4bc0019' . '20b78b1a7cd7e667');
+    my @magma_cfb = ('1234567890abcdef' . '234567890abcdef1',
+                     'db37e0e266903c83' . '0d46644c1f9a089c' . '24bdd2035315d38b' . 'bcc0321421075505');
+    plan(2 * @kuznyechik + 4);
+
+    foreach my $test (@kuznyechik) {
+        my ($no, $alg, $cipher) = @$test;
+        my $enc = sub { enc_cmd($alg, $kuznyechik_key, $_[0]) };
+        my $dec = sub { $enc->(@_) =~ s/ -e / -d /r };
+        is(enc_chains($enc, 16, $kuznyechik_iv, $kuznyechik_data), $cipher, "GOST R 34.13-2015 $no: $alg encrypt");
+        is(enc_chains($dec, 16, $kuznyechik_iv, $cipher), $kuznyechik_data, "GOST R 34.13-2015 $no: $alg decrypt");
+    }
+
+    my $enc = sub { enc_cmd('magma-cbc', $magma_key, $_[0]) };
+    my $dec = sub { $enc->(@_) =~ s/ -e / -d /r };
+    is(enc_chains($enc, 8, $magma_cbc[0], $magma_data), $magma_cbc[1], "GOST R 34.13-2015 A.2.4: magma-cbc encrypt");
+    is(enc_chains($dec, 8, @magma_cbc), $magma_data, "GOST R 34.13-2015 A.2.4: magma-cbc decrypt");
+
+    # There is no magma-cfb. Magma is GOST 28147-89 with one set of S-boxes
+    # and the other order of bytes, in the blocks and in the words of the key
+    local $ENV{CRYPT_PARAMS} = 'id-tc26-gost-28147-param-Z';
+    my $key = reverse_blocks(4, $magma_key);
+    $enc = sub { enc_cmd('gost89', $key, $_[0]) };
+    $dec = sub { $enc->(@_) =~ s/ -e / -d /r };
+    my ($iv, $cipher) = map { reverse_blocks(8, $_) } @magma_cfb;
+    my $plain = reverse_blocks(8, $magma_data);
+    is(enc_chains($enc, 8, $iv, $plain), $cipher, "GOST R 34.13-2015 A.2.5: CFB of gost89 encrypt");
+    is(enc_chains($dec, 8, $iv, $cipher), $plain, "GOST R 34.13-2015 A.2.5: CFB of gost89 decrypt");
 };
 
 # 2. MACs of GOST R 34.13-2015, which gives the first half of the block
@@ -581,6 +649,21 @@ subtest 'key export' => sub {
     }
 };
 
+# The certificate of RFC 4491 4.2, also the recipient of RFC 4490
+my $rfc4491_cert = '-----BEGIN CERTIFICATE-----
+MIIB0DCCAX8CECv1xh7CEb0Xx9zUYma0LiEwCAYGKoUDAgIDMG0xHzAdBgNVBAMM
+Fkdvc3RSMzQxMC0yMDAxIGV4YW1wbGUxEjAQBgNVBAoMCUNyeXB0b1BybzELMAkG
+A1UEBhMCUlUxKTAnBgkqhkiG9w0BCQEWGkdvc3RSMzQxMC0yMDAxQGV4YW1wbGUu
+Y29tMB4XDTA1MDgxNjE0MTgyMFoXDTE1MDgxNjE0MTgyMFowbTEfMB0GA1UEAwwW
+R29zdFIzNDEwLTIwMDEgZXhhbXBsZTESMBAGA1UECgwJQ3J5cHRvUHJvMQswCQYD
+VQQGEwJSVTEpMCcGCSqGSIb3DQEJARYaR29zdFIzNDEwLTIwMDFAZXhhbXBsZS5j
+b20wYzAcBgYqhQMCAhMwEgYHKoUDAgIkAAYHKoUDAgIeAQNDAARAhJVodWACGkB1
+CM0TjDGJLP3lBQN6Q1z0bSsP508yfleP68wWuZWIA9CafIWuD+SN6qa7flbHy7Df
+D2a8yuoaYDAIBgYqhQMCAgMDQQA8L8kJRLcnqeyn1en7U23Sw6pkfEQu3u0xFkVP
+vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
+-----END CERTIFICATE-----
+';
+
 # 8. Signatures: RFC 9215 appendix D, RFC 4491 4.2 and RFC 7091 7
 subtest 'signatures' => sub {
     # [ section, certificate request, certificate, CRL ]
@@ -679,19 +762,7 @@ l8kGmYUCYMk7y82cXDMX4ZNE4XOuNg==
         like_output("$openssl_bin crl -noout -CAfile $tmp.crt -in $tmp.crl", qr/verify OK/, "RFC 9215 $no: CRL");
     }
 
-    write_file("$tmp.crt", '-----BEGIN CERTIFICATE-----
-MIIB0DCCAX8CECv1xh7CEb0Xx9zUYma0LiEwCAYGKoUDAgIDMG0xHzAdBgNVBAMM
-Fkdvc3RSMzQxMC0yMDAxIGV4YW1wbGUxEjAQBgNVBAoMCUNyeXB0b1BybzELMAkG
-A1UEBhMCUlUxKTAnBgkqhkiG9w0BCQEWGkdvc3RSMzQxMC0yMDAxQGV4YW1wbGUu
-Y29tMB4XDTA1MDgxNjE0MTgyMFoXDTE1MDgxNjE0MTgyMFowbTEfMB0GA1UEAwwW
-R29zdFIzNDEwLTIwMDEgZXhhbXBsZTESMBAGA1UECgwJQ3J5cHRvUHJvMQswCQYD
-VQQGEwJSVTEpMCcGCSqGSIb3DQEJARYaR29zdFIzNDEwLTIwMDFAZXhhbXBsZS5j
-b20wYzAcBgYqhQMCAhMwEgYHKoUDAgIkAAYHKoUDAgIeAQNDAARAhJVodWACGkB1
-CM0TjDGJLP3lBQN6Q1z0bSsP508yfleP68wWuZWIA9CafIWuD+SN6qa7flbHy7Df
-D2a8yuoaYDAIBgYqhQMCAgMDQQA8L8kJRLcnqeyn1en7U23Sw6pkfEQu3u0xFkVP
-vFQ/3cHeF26NG+xxtZPz3TaTVXdoiYkXYiD02rEx1bUcM97i
------END CERTIFICATE-----
-');
+    write_file("$tmp.crt", $rfc4491_cert);
     like_output("$openssl_bin verify -no_check_time -check_ss_sig -CAfile $tmp.crt $tmp.crt", qr/: OK$/m,
         "RFC 4491 4.2: GOST R 34.10-2001 certificate");
 
@@ -1333,6 +1404,52 @@ subtest 'CMS' => sub {
             like_output("$cms $options -out $null", qr/bad mac/, "$name $title: changed MAC", 4);
         }
     }
+};
+
+# CMS with GOST 28147-89 in the CFB mode: RFC 4490 9.2 and 9.3. The RFC has no
+# text of the messages, the key is in RFC 4491 4.2
+subtest 'CMS with GOST 28147-89' => sub {
+    skip_all("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider")
+        if $target eq 'provider';
+    plan(2);
+    write_file("$tmp.crt", $rfc4491_cert);
+    write_file("$tmp.prv", "-----BEGIN PRIVATE KEY-----\n" .
+'MEUCAQAwHAYGKoUDAgITMBIGByqFAwICJAAGByqFAwICHgEEIgIgCyk74FDQCCva
+54VjGmuraPNbQnhtbdpWr68WmJEED3c=
+' . "-----END PRIVATE KEY-----\n");
+    my $cmd = "$openssl_bin cms -decrypt -binary -inform DER -in $tmp.dat -recip $tmp.crt -inkey $tmp.prv";
+
+    write_file("$tmp.dat", decode_base64(
+'MIIBpwYJKoZIhvcNAQcDoIIBmDCCAZQCAQAxggFTMIIBTwIBADCBgTBtMR8wHQYD
+VQQDDBZHb3N0UjM0MTAtMjAwMSBleGFtcGxlMRIwEAYDVQQKDAlDcnlwdG9Qcm8x
+CzAJBgNVBAYTAlJVMSkwJwYJKoZIhvcNAQkBFhpHb3N0UjM0MTAtMjAwMUBleGFt
+cGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuITAcBgYqhQMCAhMwEgYHKoUDAgIkAAYH
+KoUDAgIeAQSBpzCBpDAoBCBqL6ghBpVon5/kR6qey2EVK35BYLxdjfv1PSgbGJr5
+dQQENm2Yt6B4BgcqhQMCAh8BoGMwHAYGKoUDAgITMBIGByqFAwICJAAGByqFAwIC
+HgEDQwAEQE0rLzOQ5tyj3VUqzd/g7/sx93N+Tv+/eImKK8PNMZQESw5gSJYf28dd
+Em/askCKd7W96vLsNMsjn5uL3Z4SwPYECJeV4ywrrSsMMDgGCSqGSIb3DQEHATAd
+BgYqhQMCAhUwEwQIvBCLHwv/NCkGByqFAwICHwGADKqOch3uT7Mu4w+hNw==
+'));
+    is(run($cmd), "sample text\n", "RFC 4490 9.3: key transport");
+
+    # TODO: the key is wrapped with id-Gost28147-89-None-KeyWrap, which
+    # gost_cms_set_kari_shared_info() does not have: only magma-kexp15 and
+    # kuznyechik-kexp15. Not run(): this command fails now
+    write_file("$tmp.dat", decode_base64(
+'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUD
+AgITMBIGByqFAwICJAAGByqFAwICHgEDQwAEQLNVOfRngZcrpcTZhB8n+4HtCDLm
+mtTyAHi4/4Nk6tIdsHg8ff4DwfQG5DvMFrnF9vYZNxwXuKCqx9GhlLOlNiChCgQI
+L/D20YZLMoowHgYGKoUDAgJgMBQGByqFAwICDQAwCQYHKoUDAgIfATCBszCBsDCB
+gTBtMR8wHQYDVQQDDBZHb3N0UjM0MTAtMjAwMSBleGFtcGxlMRIwEAYDVQQKDAlD
+cnlwdG9Qcm8xCzAJBgNVBAYTAlJVMSkwJwYJKoZIhvcNAQkBFhpHb3N0UjM0MTAt
+MjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIBajHOfOTukN
+8ex0aQRoHsefOu24Ox8dSn75pdnLGdXoBAST/YZ+MDgGCSqGSIb3DQEHATAdBgYq
+hQMCAhUwEwQItzXhegc1oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
+'));
+    my $null = File::Spec->devnull();
+    todo 'no GOST 28147-89 key wrap in the key agreement of CMS' => sub {
+        is(`$cmd 2>$null`, "sample text\n", "RFC 4490 9.2: key agreement");
+    };
 };
 
 # 12. PKCS#12: RFC 9548 A.2 and A.3
