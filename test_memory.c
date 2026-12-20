@@ -195,7 +195,8 @@ static int crypt_buffer(EVP_CIPHER *cipher, int enc, const unsigned char *in, in
 {
     static const unsigned char iv[16] = { 1 };
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new(), *dup = EVP_CIPHER_CTX_new();
-    int len, ok = ctx != NULL && dup != NULL
+    int len = 0;
+    int ok = ctx != NULL && dup != NULL
         && EVP_CipherInit_ex(ctx, cipher, NULL, sym_key, iv, enc) > 0
         && EVP_CipherUpdate(ctx, out, outl, in, inl) > 0
         && EVP_CIPHER_CTX_copy(dup, ctx) > 0
