@@ -25,6 +25,7 @@
 #include "gost_keywrap.h"
 #include "gost_tls12_additional.h"
 #include "e_gost_err.h"
+#include "gost_fetch.h"
 
 /*
  * Parameter name used by newer OpenSSL versions. Define it here for
@@ -57,6 +58,8 @@ static OSSL_FUNC_asym_cipher_settable_ctx_params_fn
     gost_asym_cipher_settable_ctx_params;
 
 typedef struct gost_asym_cipher_ctx_st {
+    OSSL_LIB_CTX *libctx;
+    OSSL_LIB_CTX *rand_libctx;
     GOST_KEY_DATA *key_data;
     int is_encrypt;
     int cipher_nid;             /* NID_id_Gost28147_89 or NID_{magma,kuznyechik}_ctr */
@@ -66,8 +69,13 @@ typedef struct gost_asym_cipher_ctx_st {
 
 static void *gost_asym_cipher_newctx(void *provctx)
 {
-    (void)provctx;
-    return OPENSSL_zalloc(sizeof(GOST_ASYM_CIPHER_CTX));
+    GOST_ASYM_CIPHER_CTX *ctx = OPENSSL_zalloc(sizeof(*ctx));
+
+    if (ctx != NULL) {
+        ctx->libctx = ((PROV_CTX *)provctx)->libctx;
+        ctx->rand_libctx = ((PROV_CTX *)provctx)->rand_libctx;
+    }
+    return ctx;
 }
 
 static void gost_asym_cipher_freectx(void *vctx)
@@ -94,6 +102,8 @@ static void *gost_asym_cipher_dupctx(void *vctx)
     if (dst == NULL)
         return NULL;
 
+    dst->libctx = src->libctx;
+    dst->rand_libctx = src->rand_libctx;
     dst->is_encrypt = src->is_encrypt;
     dst->cipher_nid = src->cipher_nid;
     memcpy(dst->ukm, src->ukm, sizeof(dst->ukm));
@@ -196,7 +206,8 @@ static EC_KEY *decode_ephemeral_key(const X509_PUBKEY *pub)
 }
 
 /* Generate ephemeral key pair on the same curve as key_data->ec */
-static EC_KEY *generate_ephemeral_key(const EC_KEY *recipient)
+static EC_KEY *generate_ephemeral_key(OSSL_LIB_CTX *rand_libctx,
+                                      const EC_KEY *recipient)
 {
     EC_KEY *eph = EC_KEY_new();
 
@@ -204,7 +215,7 @@ static EC_KEY *generate_ephemeral_key(const EC_KEY *recipient)
         return NULL;
 
     if (!EC_KEY_set_group(eph, EC_KEY_get0_group(recipient))
-        || !gost_ec_keygen(eph)) {
+        || !gost_ec_keygen(rand_libctx, eph)) {
         EC_KEY_free(eph);
         return NULL;
     }
@@ -249,7 +260,8 @@ static int gost_asym_cipher_gkt_encrypt(void *vctx, unsigned char *out,
     if (ctx->ukm_size == GKT_UKM_SIZE) {
         memcpy(ukm, ctx->ukm, GKT_UKM_SIZE);
     } else if (ctx->ukm_size == 0) {
-        if (RAND_bytes(ukm, GKT_UKM_SIZE) <= 0) {
+        if (RAND_bytes_ex(gost_rand_libctx(ctx->rand_libctx), ukm,
+                          GKT_UKM_SIZE, 0) <= 0) {
             GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT, GOST_R_RNG_ERROR);
             return 0;
         }
@@ -279,14 +291,14 @@ static int gost_asym_cipher_gkt_encrypt(void *vctx, unsigned char *out,
             goto err;
         }
 
-        eph_ec = generate_ephemeral_key(ctx->key_data->ec);
+        eph_ec = generate_ephemeral_key(ctx->rand_libctx, ctx->key_data->ec);
         if (eph_ec == NULL) {
             GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT,
                     GOST_R_ERROR_COMPUTING_SHARED_KEY);
             goto err;
         }
 
-        if (!VKO_compute_key(shared_key,
+        if (!VKO_compute_key(ctx->libctx, shared_key,
                              EC_KEY_get0_public_key(ctx->key_data->ec),
                              eph_ec, ukm, GKT_UKM_SIZE, dgst_nid)) {
             GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT,
@@ -399,7 +411,7 @@ static int gost_asym_cipher_gkt_decrypt(void *vctx, unsigned char *key,
 
     dgst_nid = vko_dgst_nid_from_key_type(ctx->key_data->type);
 
-    if (!VKO_compute_key(sharedKey,
+    if (!VKO_compute_key(ctx->libctx, sharedKey,
                          EC_KEY_get0_public_key(eph_ec),
                          ctx->key_data->ec, wrappedKey, GKT_UKM_SIZE,
                          dgst_nid)) {
@@ -464,7 +476,8 @@ static int gost_asym_cipher_keg_encrypt(void *vctx, unsigned char *out,
     int ret = 0;
 
     if (ctx->ukm_size == 0) {
-        if (RAND_bytes(ctx->ukm, KEG_UKM_SIZE) <= 0) {
+        if (RAND_bytes_ex(gost_rand_libctx(ctx->rand_libctx), ctx->ukm,
+                          KEG_UKM_SIZE, 0) <= 0) {
             GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT, ERR_R_INTERNAL_ERROR);
             return 0;
         }
@@ -486,14 +499,14 @@ static int gost_asym_cipher_keg_encrypt(void *vctx, unsigned char *out,
         return 0;
     }
 
-    eph_ec = generate_ephemeral_key(ctx->key_data->ec);
+    eph_ec = generate_ephemeral_key(ctx->rand_libctx, ctx->key_data->ec);
     if (eph_ec == NULL) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT,
                 GOST_R_ERROR_COMPUTING_SHARED_KEY);
         goto err;
     }
 
-    if (gost_keg(ctx->ukm, pkey_nid,
+    if (gost_keg(ctx->libctx, ctx->ukm, pkey_nid,
                  EC_KEY_get0_public_key(ctx->key_data->ec),
                  eph_ec, expkeys) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT,
@@ -501,7 +514,7 @@ static int gost_asym_cipher_keg_encrypt(void *vctx, unsigned char *out,
         goto err;
     }
 
-    if (gost_kexp15(key, key_len, ctx->cipher_nid, expkeys + 32,
+    if (gost_kexp15(ctx->libctx, key, key_len, ctx->cipher_nid, expkeys + 32,
                     mac_nid, expkeys + 0, ctx->ukm + 24, iv_len,
                     exp_buf, &exp_len) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT,
@@ -607,7 +620,7 @@ static int gost_asym_cipher_keg_decrypt(void *vctx, unsigned char *key,
         goto err;
     }
 
-    if (gost_keg(ctx->ukm, pkey_nid,
+    if (gost_keg(ctx->libctx, ctx->ukm, pkey_nid,
                  EC_KEY_get0_public_key(eph_ec),
                  ctx->key_data->ec, expkeys) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT,
@@ -615,7 +628,7 @@ static int gost_asym_cipher_keg_decrypt(void *vctx, unsigned char *key,
         goto err;
     }
 
-    if (gost_kimp15(ASN1_STRING_get0_data(pst->psexp),
+    if (gost_kimp15(ctx->libctx, ASN1_STRING_get0_data(pst->psexp),
                     ASN1_STRING_length(pst->psexp), ctx->cipher_nid,
                     expkeys + 32, mac_nid, expkeys + 0, ctx->ukm + 24,
                     iv_len, key) <= 0) {

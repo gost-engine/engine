@@ -151,7 +151,9 @@ static void param_free_wrapper(void *st)
     if (!params)
         return;
 
-    OPENSSL_free(params->data);
+    /* any PEM is read here, with a private key too */
+    if (params->data != NULL)
+        OPENSSL_clear_free(params->data, params->data_size);
     OPENSSL_free(params);
 }
 

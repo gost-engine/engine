@@ -58,7 +58,7 @@ static int test_curves(void)
         int len = 32, ok;
 
         if (ec == NULL || !fill_GOST_EC_params(ec, nids[i])
-            || !gost_ec_keygen(ec)) {
+            || !gost_ec_keygen(NULL, ec)) {
             printf("FAIL: key generation, %s\n", OBJ_nid2sn(nids[i]));
             EC_KEY_free(ec);
             bad = 1;
@@ -70,7 +70,7 @@ static int test_curves(void)
             ECDSA_SIG *sig;
 
             memset(dgst, 0x5a + j, sizeof(dgst));
-            sig = gost_ec_sign(dgst, len, ec);
+            sig = gost_ec_sign(NULL, dgst, len, ec);
             ok = sig != NULL && gost_ec_verify(dgst, len, sig, ec) == 1;
             dgst[0] ^= 1;
             ok = ok && gost_ec_verify(dgst, len, sig, ec) != 1;

@@ -352,7 +352,8 @@ static int signature_digest_sign_final(void *vctx, unsigned char *sig,
         return 0;
 
     *siglen = sigsize;
-    return internal_pkey_ec_cp_sign(ctx->key_data->ec, ctx->key_data->type, sig,
+    return internal_pkey_ec_cp_sign(ctx->provctx->rand_libctx,
+                                    ctx->key_data->ec, ctx->key_data->type, sig,
                                     siglen, digest, dlen);
 }
 
@@ -465,7 +466,8 @@ static int signature_sign(void *vctx, unsigned char *sig, size_t *siglen,
     }
 
     *siglen = sigsize;
-    return internal_pkey_ec_cp_sign(ctx->key_data->ec, ctx->key_data->type, sig,
+    return internal_pkey_ec_cp_sign(ctx->provctx->rand_libctx,
+                                    ctx->key_data->ec, ctx->key_data->type, sig,
                                     siglen, tbs, tbslen);
 }
 

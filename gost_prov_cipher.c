@@ -137,8 +137,11 @@ static GOST_CTX *cipher_newctx(void *provctx, GOST_cipher *cipher)
         gctx->cipher = cipher;
         if ((gctx->cctx = GOST_cipher_ctx_new()) == NULL) {
             cipher_freectx(gctx);
-            gctx = NULL;
+            return NULL;
         }
+        GOST_cipher_ctx_set_libctx(gctx->cctx, ((PROV_CTX *)provctx)->libctx);
+        GOST_cipher_ctx_set_rand_libctx(gctx->cctx,
+                                        ((PROV_CTX *)provctx)->rand_libctx);
     }
     return gctx;
 }

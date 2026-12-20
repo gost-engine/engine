@@ -11,6 +11,7 @@
 #include "gost_mgm_gf.h"
 #include "gost_tls12_additional.h"
 #include "e_gost_err.h"
+#include "gost_fetch.h"
 #include <string.h>
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -244,7 +245,8 @@ int gost2015_process_unprotected_attributes(
     return ret;
 }
 
-int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
+int gost2015_acpkm_omac_keys(OSSL_LIB_CTX *rand_libctx, int enc,
+                             const unsigned char *inkey,
                              unsigned char *kdf_seed, unsigned char *keys)
 {
     /*
@@ -260,7 +262,7 @@ int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
      * mismatch on PKCS#12 round-trip.
      */
     if (enc) {
-        if (init_zero_kdf_seed(kdf_seed) != 1)
+        if (init_zero_kdf_seed(rand_libctx, kdf_seed) != 1)
             return 0;
     }
 
@@ -272,7 +274,7 @@ int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
     return 1;
 }
 
-int init_zero_kdf_seed(unsigned char *kdf_seed)
+int init_zero_kdf_seed(OSSL_LIB_CTX *rand_libctx, unsigned char *kdf_seed)
 {
     int is_zero_kdfseed = 1, i;
     for (i = 0; i < 8; i++) {
@@ -280,7 +282,9 @@ int init_zero_kdf_seed(unsigned char *kdf_seed)
             is_zero_kdfseed = 0;
     }
 
-    return is_zero_kdfseed ? RAND_bytes(kdf_seed, 8) : 1;
+    if (!is_zero_kdfseed)
+        return 1;
+    return RAND_bytes_ex(gost_rand_libctx(rand_libctx), kdf_seed, 8, 0);
 }
 
 void gost_mgm128_init(mgm128_context *ctx, void *key, block128_f block,

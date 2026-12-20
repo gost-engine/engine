@@ -21,6 +21,7 @@
 #include "gost_tls12_additional.h"
 #include "e_gost_err.h"
 #include "gost_cipher_details.h"
+#include "gost_fetch.h"
 
 enum GRASSHOPPER_CIPHER_TYPE {
     GRASSHOPPER_CIPHER_ECB = 0,
@@ -265,12 +266,13 @@ static int gost_grasshopper_cipher_init(GOST_cipher_ctx *ctx,
     gost_grasshopper_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
 
     if (GOST_cipher_ctx_get_app_data(ctx) == NULL) {
-        GOST_cipher_ctx_set_app_data(ctx, GOST_cipher_ctx_get_cipher_data(ctx));
         if (enc && c->type == GRASSHOPPER_CIPHER_CTRACPKM) {
             gost_grasshopper_cipher_ctx_ctr *ctr = GOST_cipher_ctx_get_cipher_data(ctx);
-            if (init_zero_kdf_seed(ctr->kdf_seed) == 0)
-                return -1;
+            if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx),
+                                   ctr->kdf_seed) != 1)
+                return 0;
         }
+        GOST_cipher_ctx_set_app_data(ctx, GOST_cipher_ctx_get_cipher_data(ctx));
     }
 
     if (key != NULL) {
@@ -418,7 +420,8 @@ gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
 
     /* the MAC is unusable until the new key is set */
     gost2015_omac_clear(&c->omac);
-    if (gost2015_acpkm_omac_keys(enc, key, c->kdf_seed, keys) != 1)
+    if (gost2015_acpkm_omac_keys(GOST_cipher_ctx_rand_libctx(ctx), enc, key,
+                                 c->kdf_seed, keys) != 1)
         return 0;
 
     memcpy(mac_key.k.b, keys + 32, sizeof(mac_key.k.b));
@@ -1118,7 +1121,8 @@ static int gost_grasshopper_set_asn1_parameters(GOST_cipher_ctx *ctx, ASN1_TYPE 
          * key-bearing init in gost2015_acpkm_omac_keys now skips RAND_bytes
          * when kdf_seed is already non-zero).
          */
-        if (init_zero_kdf_seed(ctr->kdf_seed) != 1)
+        if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx),
+                                   ctr->kdf_seed) != 1)
             return 0;
 
         /* CMS implies 256kb section_size */
@@ -1276,8 +1280,10 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
 {
     switch (type) {
     case EVP_CTRL_RAND_KEY:{
-            if (RAND_priv_bytes
-                ((unsigned char *)ptr, GOST_cipher_ctx_key_length(ctx)) <= 0) {
+            if (RAND_priv_bytes_ex(
+                    gost_rand_libctx(GOST_cipher_ctx_rand_libctx(ctx)),
+                    (unsigned char *)ptr,
+                    GOST_cipher_ctx_key_length(ctx), 0) <= 0) {
                 GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL, GOST_R_RNG_ERROR);
                 return -1;
             }

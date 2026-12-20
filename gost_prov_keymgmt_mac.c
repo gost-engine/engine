@@ -14,6 +14,7 @@
 
 #include "gost_prov.h"
 #include "gost_lcl.h"
+#include "gost_fetch.h"
 
 #define MAC_KEY_SIZE 32
 
@@ -26,6 +27,7 @@
  */
 
 typedef struct gost_mac_gen_ctx_st {
+    OSSL_LIB_CTX *rand_libctx;
     unsigned char key[MAC_KEY_SIZE];
     int key_set;
 } GOST_MAC_GEN_CTX;
@@ -110,8 +112,6 @@ int keymgmt_mac_gen_set_params(void *genctx, const OSSL_PARAM params[])
 static void *keymgmt_mac_gen_init(void *provctx, int selection,
                                   const OSSL_PARAM params[])
 {
-    (void)provctx;
-
     if (selection != OSSL_KEYMGMT_SELECT_KEYPAIR)
         return NULL;
 
@@ -119,6 +119,7 @@ static void *keymgmt_mac_gen_init(void *provctx, int selection,
     if (!gctx)
         return NULL;
 
+    gctx->rand_libctx = ((PROV_CTX *)provctx)->rand_libctx;
     if (params && !keymgmt_mac_gen_set_params(gctx, params)) {
         keymgmt_mac_gen_cleanup(gctx);
         return NULL;
@@ -144,7 +145,8 @@ static void *keymgmt_mac_gen(void *genctx, OSSL_CALLBACK *osslcb, void *cbarg)
 
     if (gctx->key_set) {
         memcpy(key->key, gctx->key, MAC_KEY_SIZE);
-    } else if (RAND_priv_bytes(key->key, MAC_KEY_SIZE) <= 0) {
+    } else if (RAND_priv_bytes_ex(gost_rand_libctx(gctx->rand_libctx),
+                                  key->key, MAC_KEY_SIZE, 0) <= 0) {
         keymgmt_mac_free(key);
         return NULL;
     }

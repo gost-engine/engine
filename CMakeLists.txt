@@ -149,6 +149,15 @@ if (ASAN)
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address,undefined -fno-sanitize-recover=undefined -g3 -fno-omit-frame-pointer")
 endif()
 
+# ThreadSanitizer, for the tests with threads. It cannot be used with ASAN.
+if (TSAN)
+  if (ASAN)
+    message(FATAL_ERROR "ASAN and TSAN cannot be used together")
+  endif()
+  message(STATUS "thread sanitizer enabled")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g3 -fno-omit-frame-pointer")
+endif()
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
   set(SKIP_PERL_TESTS 1)
 endif()
@@ -301,6 +310,7 @@ set(GOST_EC_SOURCE_FILES
         gost_ec_modinv.c
         gost_ec_modinv.h
         gost_value_barrier.h
+        gost_fetch.h
         gost_lsan.h
         gost_visibility.h
         gost_ecp_hw.h

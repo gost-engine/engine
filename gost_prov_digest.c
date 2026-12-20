@@ -52,6 +52,7 @@ static GOST_CTX *digest_newctx(void *provctx, const GOST_digest *descriptor)
         gctx->descriptor = descriptor;
         
         gctx->dctx = GOST_digest_ctx_new();
+        GOST_digest_ctx_set_libctx(gctx->dctx, ((PROV_CTX *)provctx)->libctx);
         if (gctx->dctx == NULL) {
             digest_freectx(gctx);
             gctx = NULL;

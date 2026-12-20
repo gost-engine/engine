@@ -31,19 +31,13 @@ void gost_param_free()
 
 const char *get_gost_engine_param(int param)
 {
-    char *tmp;
     if (param < 0 || param >= GOST_PARAM_MAX)
         return NULL;
     if (gost_params[param] != NULL) {
         return gost_params[param];
     }
-    tmp = getenv(gost_envnames[param]);
-    if (tmp) {
-        OPENSSL_free(gost_params[param]);
-        gost_params[param] = BUF_strdup(tmp);
-        return gost_params[param];
-    }
-    return NULL;
+    /* Not kept: several threads can be here */
+    return getenv(gost_envnames[param]);
 }
 
 int gost_set_default_param(int param, const char *value)

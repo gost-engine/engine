@@ -296,14 +296,14 @@ int main(void)
     tlsseq[7] = 63;
     memset(out, 0, 32);
 
-    ret = gost_kexp15(shared_key, 32,
+    ret = gost_kexp15(NULL, shared_key, 32,
                       NID_magma_ctr, magma_key,
                       NID_magma_mac, mac_magma_key, magma_iv, 4, buf, &outlen);
     err = expect_eq("Magma key export", ret, buf, magma_export, 40);
     if (err)
         goto cleanup;
 
-    ret = gost_kimp15(magma_export, 40,
+    ret = gost_kimp15(NULL, magma_export, 40,
                       NID_magma_ctr, magma_key,
                       NID_magma_mac, mac_magma_key, magma_iv, 4, buf);
     err = expect_eq("Magma key import", ret, buf, shared_key, 32);
@@ -311,14 +311,14 @@ int main(void)
         goto cleanup;
 
     outlen = 48;
-    ret = gost_kexp15(shared_key, 32,
+    ret = gost_kexp15(NULL, shared_key, 32,
                       NID_kuznyechik_ctr, magma_key,
                       NID_kuznyechik_mac, mac_magma_key, kuznyechik_iv, 8, buf, &outlen);
     err = expect_eq("Kuznyechik key export", ret, buf, kuznyechik_export, 48);
     if (err)
         goto cleanup;
 
-    ret = gost_kimp15(kuznyechik_export, 48,
+    ret = gost_kimp15(NULL, kuznyechik_export, 48,
                       NID_kuznyechik_ctr, magma_key,
                       NID_kuznyechik_mac, mac_magma_key, kuznyechik_iv, 8, buf);
     err = expect_eq("Kuznyechik key import", ret, buf, shared_key, 32);

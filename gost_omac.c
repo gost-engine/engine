@@ -13,6 +13,7 @@
 
 #include "e_gost_err.h"
 #include "gost_lcl.h"
+#include "gost_fetch.h"
 #include "gost_tls12_additional.h"
 #include "gost_digest_details.h"
 
@@ -251,10 +252,8 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
             } else {
                 cipher_name = c->cipher_name;
             }
-            if ((cipher =
-                 (EVP_CIPHER *)EVP_get_cipherbyname(cipher_name)) == NULL
-                && (cipher =
-                    EVP_CIPHER_fetch(NULL, cipher_name, NULL)) == NULL) {
+            if ((cipher = gost_fetch_cipher(GOST_digest_ctx_libctx(ctx),
+                                            cipher_name)) == NULL) {
                 GOSTerr(GOST_F_OMAC_IMIT_CTRL, GOST_R_CIPHER_NOT_FOUND);
                 goto set_key_end;
             }
@@ -366,8 +365,8 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
                 EVP_CIPHER *cipher;
 
                 ret = 0;
-                if ((cipher = (EVP_CIPHER *)EVP_get_cipherbyname(c->cipher_name))
-                    || (cipher = EVP_CIPHER_fetch(NULL, c->cipher_name, NULL)))
+                if ((cipher = gost_fetch_cipher(GOST_digest_ctx_libctx(ctx),
+                                                c->cipher_name)) != NULL)
                     ret = omac_key(c, cipher, diversed_key, 32);
                 EVP_CIPHER_free(cipher);
                 if (ret > 0 && t != NULL) {

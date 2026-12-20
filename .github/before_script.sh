@@ -62,6 +62,11 @@ SANITIZER=
 if [ -n "${ASAN-}" ]; then
     SANITIZER=enable-asan
 fi
+# The same for ThreadSanitizer (TSAN, "-DTSAN=1"): it has to see the locks
+# and the atomic operations of OpenSSL.
+if [ -n "${TSAN-}" ]; then
+    SANITIZER=-fsanitize=thread
+fi
 
 ${SETARCH-} ./config shared -d $SANITIZER --prefix=$PREFIX --libdir=lib --openssldir=$PREFIX ${USE_RPATH:+-Wl,-rpath=$PREFIX/lib}
 ${SETARCH-} make -s -j$(nproc) build_libs

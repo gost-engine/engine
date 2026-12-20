@@ -90,9 +90,10 @@ int gost2015_process_unprotected_attributes(STACK_OF(X509_ATTRIBUTE) *attrs,
  * key of the cipher, keys[32..63] the key of the MAC.
  */
 GOST_INTERNAL
-int gost2015_acpkm_omac_keys(int enc, const unsigned char *inkey,
+int gost2015_acpkm_omac_keys(OSSL_LIB_CTX *rand_libctx, int enc,
+                             const unsigned char *inkey,
                              unsigned char *kdf_seed, unsigned char *keys);
-int init_zero_kdf_seed(unsigned char *kdf_seed);
+int init_zero_kdf_seed(OSSL_LIB_CTX *rand_libctx, unsigned char *kdf_seed);
 
 
 /* enc/dec mgm mode */

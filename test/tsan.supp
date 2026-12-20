@@ -1,0 +1,9 @@
+# Races of OpenSSL itself: its default provider writes the same values to the
+# same static variables in every initialization
+race:ossl_prov_bio_from_dispatch
+race:ossl_prov_seeding_from_dispatch
+race:ossl_prov_cache_exported_algorithms
+# A library context is freed while another thread uses OpenSSL for the first
+# time (the list of the handlers of the other thread is read without a lock)
+race:init_thread_deregister
+race:ossl_init_thread_start

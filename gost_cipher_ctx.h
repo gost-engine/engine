@@ -10,6 +10,12 @@ struct gost_cipher_ctx_st;
 typedef struct gost_cipher_ctx_st GOST_cipher_ctx;
 
 GOST_cipher_ctx *GOST_cipher_ctx_new(void);
+/* The library context for the algorithms that the cipher needs itself */
+void GOST_cipher_ctx_set_libctx(GOST_cipher_ctx *ctx, OSSL_LIB_CTX *libctx);
+OSSL_LIB_CTX *GOST_cipher_ctx_libctx(const GOST_cipher_ctx *ctx);
+/* The library context for random numbers */
+void GOST_cipher_ctx_set_rand_libctx(GOST_cipher_ctx *ctx, OSSL_LIB_CTX *libctx);
+OSSL_LIB_CTX *GOST_cipher_ctx_rand_libctx(const GOST_cipher_ctx *ctx);
 void GOST_cipher_ctx_free(GOST_cipher_ctx *ctx);
 
 int GOST_CipherInit_ex(GOST_cipher_ctx *ctx, const GOST_cipher *cipher,

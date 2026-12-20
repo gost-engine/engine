@@ -28,7 +28,8 @@ int GOST_cipher_init_evp(const GOST_cipher *cipher, EVP_CIPHER_CTX *ctx,
     if (GOST_cipher_init_fn(cipher) == NULL)
         return 1;
 
-    return GOST_cipher_init_fn(cipher)(&gctx, key, iv, enc);
+    /* EVP takes everything but 0 for a success */
+    return GOST_cipher_init_fn(cipher)(&gctx, key, iv, enc) > 0;
 }
 
 int GOST_cipher_do_cipher_evp(const GOST_cipher *cipher, EVP_CIPHER_CTX *ctx,
@@ -237,4 +238,17 @@ int GOST_cipher_ctx_ctrl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr)
         return -2;
 
     return GOST_cipher_ctrl_fn(ctx->cipher)(ctx, type, arg, ptr);
+}
+
+/* The engine has no library context of its own */
+OSSL_LIB_CTX *GOST_cipher_ctx_libctx(const GOST_cipher_ctx *ctx)
+{
+    (void)ctx;
+    return NULL;
+}
+
+OSSL_LIB_CTX *GOST_cipher_ctx_rand_libctx(const GOST_cipher_ctx *ctx)
+{
+    (void)ctx;
+    return NULL;
 }
