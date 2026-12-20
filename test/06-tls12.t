@@ -23,7 +23,11 @@ my @tests = make_test_plan($config_dir);
 
 plan tests => scalar @tests;
 
-for my $t (@tests) {
+for my $t (@tests) { SKIP: {
+    # An outage of the server is not an error of ours
+    my $silent = Utils::skip_server($t->{host}, $t->{port});
+    skip($silent) if $silent;
+
     my @cmd = (
         $openssl_bin, "s_client",
         "-connect", "$t->{host}:$t->{port}", "-tls1_2",
@@ -46,9 +50,13 @@ for my $t (@tests) {
         and ($output =~ /HTTP\/1\.[01] \d{3}/m)) {
         $success = 1;
     }
+    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, 1)) {
+        diag($output);
+        skip($silent);
+    }
     my $info = "TLS1.2 to $t->{host}:$t->{port} cipher=$t->{ciphersuite}, rc=$rc";
     is($success, 1, $info) or diag($output);
-}
+} }
 
 sub read_file {
     my ($path) = @_;

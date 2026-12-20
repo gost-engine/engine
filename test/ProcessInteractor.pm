@@ -151,7 +151,8 @@ sub wait_for_exit {
         kill 'KILL', $self->{_pid};
         waitpid($self->{_pid}, 0);
     }
-    my $exitcode = $? >> 8;
+    # A killed process has no exit code, it is not 0: as in the shell
+    my $exitcode = $? & 127 ? 128 + ($? & 127) : $? >> 8;
     return ($status, $output, $exitcode);
 }
 

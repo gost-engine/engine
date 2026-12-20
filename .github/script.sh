@@ -34,6 +34,15 @@ run_tests() {
     fi
 }
 
+# Warnings of the tests, e.g. that a server of the online tests does not respond
+export GOST_TEST_WARNINGS=$PWD/test-warnings.txt
+show_warnings() {
+    if [ -s "$GOST_TEST_WARNINGS" ]; then
+        sort -u "$GOST_TEST_WARNINGS" | sed 's/^/::warning::/'
+    fi
+}
+trap show_warnings EXIT
+
 make
 if [ -z "${COVERITY_BUILD_ONLY-}" ]; then
     run_tests
