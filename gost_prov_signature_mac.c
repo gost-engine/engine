@@ -69,6 +69,7 @@ static GOST_SIG_MAC_CTX *sig_mac_newctx(void *provctx,
         sigctx->mac_size = descriptor->initial_mac_size;
         digest = GOST_digest_init(descriptor->digest);
         sigctx->dctx = GOST_digest_ctx_new();
+        GOST_digest_ctx_set_libctx(sigctx->dctx, ((PROV_CTX *)provctx)->libctx);
 
         if (digest == NULL
             || sigctx->dctx == NULL

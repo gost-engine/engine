@@ -98,9 +98,12 @@ random numbers of OpenSSL, the keys included:
 The seed (384 bits) is taken from the entropy source of OpenSSL, usually the
 one of the operating system. The `seed` option of this section selects another.
 
-The random numbers of the provider are always those of the default library
-context: a generator selected for another `OSSL_LIB_CTX` only does not make the
-GOST keys.
+A generator selected for an `OSSL_LIB_CTX` also makes the keys, signatures and
+seeds of the provider in this context. It needs the same libcrypto in the
+application and in the provider; with another one, for example linked statically
+into the application, the provider uses the default generator of its libcrypto.
+The default generator is also used if the context has none at all, because the
+`default` provider is not loaded in it.
 
 TLS1.3:
 - OpenSSL patch has been implemented that allows to connect TLS1.3 using a provider.

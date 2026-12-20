@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <openssl/types.h>
 
 struct gost_digest_st;
 typedef struct gost_digest_st GOST_digest;
@@ -22,6 +23,10 @@ int (*GOST_digest_meth_get_init(const GOST_digest *md))(GOST_digest_ctx *ctx);
 
 GOST_digest_ctx* GOST_digest_ctx_new();
 void GOST_digest_ctx_free(GOST_digest_ctx *ctx);
+
+/* The library context for the algorithms that the digest needs itself */
+void GOST_digest_ctx_set_libctx(GOST_digest_ctx *ctx, OSSL_LIB_CTX *libctx);
+OSSL_LIB_CTX *GOST_digest_ctx_libctx(const GOST_digest_ctx *ctx);
 
 int GOST_digest_ctx_init(GOST_digest_ctx *ctx, const GOST_digest *cls);
 int GOST_digest_ctx_update(GOST_digest_ctx *ctx, const void *data, size_t count);

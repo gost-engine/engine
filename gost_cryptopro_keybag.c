@@ -20,6 +20,7 @@
 #include <string.h>
 #include "gost89.h"
 #include "gost_cryptopro_keybag.h"
+#include "gost_prov.h"
 #include "gost_cryptopro_keybag_asn1.h"
 
 #ifndef NID_id_GostR3411_94
@@ -30,10 +31,10 @@ static int nid_pbe_cryptopro_keybag    = NID_undef;
 static int nid_cryptopro_keybag_unwrap = NID_undef;
 
 /* Forward declarations — definitions live further down in this file. */
-int legacy_pbe_kdf(const char *pass, int passlen,
+int legacy_pbe_kdf(const EVP_MD *md, const char *pass, int passlen,
                    const unsigned char *salt, size_t salt_len,
                    int iters, unsigned char out_K[32]);
-int kdf_gostr3411_2012_256(const unsigned char K[32],
+int kdf_gostr3411_2012_256(OSSL_LIB_CTX *libctx, const unsigned char K[32],
                            const unsigned char *label, size_t label_len,
                            const unsigned char *seed, size_t seed_len,
                            unsigned char out_Ke[32]);
@@ -110,12 +111,7 @@ static int cryptopro_keybag_keygen(EVP_CIPHER_CTX *cctx,
     int salt_len;
     int ret = 0;
 
-    /* `md` is fixed at NID_id_GostR3411_94 by `register_cryptopro_keybag_pbe`
-     * — `legacy_pbe_kdf` consults it directly via EVP_get_digestbynid, so
-     * we don't need the param-supplied handle here. */
-    (void)md;
-
-    if (cctx == NULL || cipher == NULL || param == NULL) {
+    if (cctx == NULL || cipher == NULL || md == NULL || param == NULL) {
         ERR_raise(ERR_LIB_EVP, EVP_R_DECODE_ERROR);
         return 0;
     }
@@ -149,7 +145,7 @@ static int cryptopro_keybag_keygen(EVP_CIPHER_CTX *cctx,
     else if (passlen == -1)
         passlen = (int)strlen(pass);
 
-    if (!legacy_pbe_kdf(pass, passlen, salt, (size_t)salt_len, (int)iters, K))
+    if (!legacy_pbe_kdf(md, pass, passlen, salt, (size_t)salt_len, (int)iters, K))
         goto done;
 
     memcpy(iv, salt, 8);
@@ -223,42 +219,21 @@ static unsigned char *pwd_to_utf16le(const char *pass, int passlen,
  * Counter starts at 1, runs through `iters` (typically 2000). Output is
  * the 32-byte K of the final iteration. Mirrors
  * `gostpfx.py::_legacy_pbe_kdf` / `decode_cryptopro_pfx` stage 1. */
-int legacy_pbe_kdf(const char *pass, int passlen,
+int legacy_pbe_kdf(const EVP_MD *md, const char *pass, int passlen,
                    const unsigned char *salt, size_t salt_len,
                    int iters, unsigned char out_K[32])
 {
     int ret = 0;
     int c;
     EVP_MD_CTX *mdctx = NULL;
-    const EVP_MD *md = NULL;
     unsigned char *pwd_utf16 = NULL;
     size_t pwd_utf16_len = 0;
     unsigned char K[32];
     const unsigned char *cur_key;
     size_t cur_key_len;
 
-    if (pass == NULL || salt == NULL || iters < 1 || passlen < 0)
+    if (md == NULL || pass == NULL || salt == NULL || iters < 1 || passlen < 0)
         return 0;
-
-    /* On 3.x with the gost engine loaded, `EVP_get_digestbynid` finds
-     * md_gost94 via the legacy lookup table — try that first to keep
-     * the engine path unchanged. On 4.0 the engine API is gone: only
-     * the provider is loaded, so md_gost94 is reachable solely via
-     * `EVP_MD_fetch` (the provider exposes it through
-     * `gost_prov_digest.c::GostR3411_94_digest`). Cache the fetched
-     * handle in a function-local static so we pay the lookup cost
-     * once per process. */
-    {
-        static EVP_MD *md_fetched = NULL;
-        md = EVP_get_digestbynid(NID_id_GostR3411_94);
-        if (md == NULL) {
-            if (md_fetched == NULL)
-                md_fetched = EVP_MD_fetch(NULL, SN_id_GostR3411_94, NULL);
-            md = md_fetched;
-        }
-        if (md == NULL)
-            goto done;
-    }
 
     pwd_utf16 = pwd_to_utf16le(pass, passlen, &pwd_utf16_len);
     if (pwd_utf16 == NULL)
@@ -312,7 +287,7 @@ done:
  * Ke = HMAC-Streebog-256(K, 0x01 ‖ label ‖ 0x00 ‖ seed ‖ 0x01 0x00).
  * Used in CryptoPro CSP keybag CEK unwrap — `label` is the constant
  * `0x26bdb878`, `seed` is the per-bag UKM. */
-int kdf_gostr3411_2012_256(const unsigned char K[32],
+int kdf_gostr3411_2012_256(OSSL_LIB_CTX *libctx, const unsigned char K[32],
                            const unsigned char *label, size_t label_len,
                            const unsigned char *seed, size_t seed_len,
                            unsigned char out_Ke[32])
@@ -326,7 +301,7 @@ int kdf_gostr3411_2012_256(const unsigned char K[32],
     const unsigned char suffix[2] = { 0x01, 0x00 };
     size_t outlen = 0;
 
-    mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    mac = EVP_MAC_fetch(libctx, "HMAC", NULL);
     if (mac == NULL)
         goto done;
 
@@ -711,7 +686,7 @@ static int cryptopro_keybag_unwrap_update(void *vctx,
     {
         const unsigned char *ukm = ASN1_STRING_get0_data(eb->value->ukm);
         size_t ukm_len = (size_t)ASN1_STRING_length(eb->value->ukm);
-        if (!kdf_gostr3411_2012_256(ctx->K, kdf_label, sizeof(kdf_label),
+        if (!kdf_gostr3411_2012_256(((PROV_CTX *)ctx->provctx)->libctx, ctx->K, kdf_label, sizeof(kdf_label),
                                     ukm, ukm_len, Ke))
             goto done;
     }

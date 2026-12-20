@@ -21,6 +21,7 @@
 #include "gost_digest_details.h"
 #include "gost_cipher_details.h"
 #include "gost_cipher_ctx.h"
+#include "gost_fetch.h"
 
 #if !defined(CCGOST_DEBUG) && !defined(DEBUG)
 # ifndef NDEBUG
@@ -461,8 +462,9 @@ static int magma_cipher_init(GOST_cipher_ctx *ctx, const unsigned char *key,
         }
 
         if (enc) {
-            if (init_zero_kdf_seed(c->kdf_seed) == 0)
-                return -1;
+            if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx),
+                                   c->kdf_seed) != 1)
+                return 0;
         }
     }
 
@@ -530,7 +532,8 @@ static int magma_cipher_init_ctr_acpkm_omac(GOST_cipher_ctx *ctx, const unsigned
 
     /* the MAC is unusable until the new key is set */
     gost2015_omac_clear(&c->omac);
-    if (gost2015_acpkm_omac_keys(enc, key, c->c.kdf_seed, keys) != 1)
+    if (gost2015_acpkm_omac_keys(GOST_cipher_ctx_rand_libctx(ctx), enc, key,
+                                 c->c.kdf_seed, keys) != 1)
         return 0;
 
     gost_init(&c->omac_cctx, &Gost28147_TC26ParamSetZ);
@@ -1373,8 +1376,10 @@ static int gost_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr)
     switch (type) {
     case EVP_CTRL_RAND_KEY:
         {
-            if (RAND_priv_bytes
-                ((unsigned char *)ptr, GOST_cipher_ctx_key_length(ctx)) <= 0) {
+            if (RAND_priv_bytes_ex(
+                    gost_rand_libctx(GOST_cipher_ctx_rand_libctx(ctx)),
+                    (unsigned char *)ptr,
+                    GOST_cipher_ctx_key_length(ctx), 0) <= 0) {
                 GOSTerr(GOST_F_GOST_CIPHER_CTL, GOST_R_RNG_ERROR);
                 return -1;
             }
@@ -1480,8 +1485,10 @@ static int magma_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, void *ptr)
 {
     switch (type) {
     case EVP_CTRL_RAND_KEY:
-            if (RAND_priv_bytes
-                ((unsigned char *)ptr, GOST_cipher_ctx_key_length(ctx)) <= 0) {
+            if (RAND_priv_bytes_ex(
+                    gost_rand_libctx(GOST_cipher_ctx_rand_libctx(ctx)),
+                    (unsigned char *)ptr,
+                    GOST_cipher_ctx_key_length(ctx), 0) <= 0) {
                 GOSTerr(GOST_F_MAGMA_CIPHER_CTL, GOST_R_RNG_ERROR);
                 return -1;
             }
@@ -1730,7 +1737,7 @@ static int magma_set_asn1_parameters (GOST_cipher_ctx *ctx, ASN1_TYPE *params)
 	 * gost2015_acpkm_omac_keys now uses init_zero_kdf_seed too, so the
 	 * value picked here survives into the actual encrypt.
 	 */
-	if (init_zero_kdf_seed(c->kdf_seed) != 1)
+	if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx), c->kdf_seed) != 1)
 		return 0;
 
 	return gost2015_set_asn1_params(params, GOST_cipher_ctx_original_iv(ctx), 4,

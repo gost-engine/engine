@@ -13,6 +13,7 @@
 
 #include "e_gost_err.h"
 #include "gost_lcl.h"
+#include "gost_fetch.h"
 #include "gost_digest_details.h"
 
 #define ACPKM_T_MAX (EVP_MAX_KEY_LENGTH + EVP_MAX_BLOCK_LENGTH)
@@ -124,18 +125,8 @@ static int CMAC_ACPKM_CTX_copy(CMAC_ACPKM_CTX *out, const CMAC_ACPKM_CTX *in)
     return 1;
 }
 
-static const EVP_CIPHER* get_cipher(const char *cipher_name, EVP_CIPHER **fetched_cipher) {
-    const EVP_CIPHER* cipher = NULL;
-    cipher = EVP_get_cipherbyname(cipher_name);
-    if (cipher)
-        return cipher;
-
-    *fetched_cipher = EVP_CIPHER_fetch(NULL, cipher_name, NULL);
-    cipher = *fetched_cipher;
-    return cipher;
-}
-
-static int CMAC_ACPKM_Init(CMAC_ACPKM_CTX *ctx, const void *key, size_t keylen,
+static int CMAC_ACPKM_Init(OSSL_LIB_CTX *libctx, CMAC_ACPKM_CTX *ctx,
+                           const void *key, size_t keylen,
                            const EVP_CIPHER *cipher)
 {
     /* All zeros means restart */
@@ -152,7 +143,7 @@ static int CMAC_ACPKM_Init(CMAC_ACPKM_CTX *ctx, const void *key, size_t keylen,
     }
     /* Initialise context */
     if (cipher) {
-        const EVP_CIPHER *acpkm = NULL;
+        EVP_CIPHER *acpkm = NULL;
 
         if (!EVP_EncryptInit_ex(ctx->cctx, cipher, NULL, NULL, NULL))
             return 0;
@@ -160,20 +151,22 @@ static int CMAC_ACPKM_Init(CMAC_ACPKM_CTX *ctx, const void *key, size_t keylen,
         if (EVP_CIPHER_nid(cipher) == NID_undef) {
             /* Looks like a provider */
             if (EVP_CIPHER_is_a(cipher, SN_magma_cbc))
-                acpkm = get_cipher(SN_magma_ctr_acpkm, &(ctx->fetched_acpkm));
+                acpkm = gost_fetch_cipher(libctx, SN_magma_ctr_acpkm);
             else if (EVP_CIPHER_is_a(cipher, SN_grasshopper_cbc))
-                acpkm = get_cipher(SN_kuznyechik_ctr_acpkm, &(ctx->fetched_acpkm));
+                acpkm = gost_fetch_cipher(libctx, SN_kuznyechik_ctr_acpkm);
         }
         else {
             /* Looks like an engine */
             if (EVP_CIPHER_nid(cipher) == NID_magma_cbc)
-                acpkm = get_cipher(SN_magma_ctr_acpkm, &(ctx->fetched_acpkm));
+                acpkm = gost_fetch_cipher(libctx, SN_magma_ctr_acpkm);
             else if (EVP_CIPHER_nid(cipher) == NID_grasshopper_cbc)
-                acpkm = get_cipher(SN_kuznyechik_ctr_acpkm, &(ctx->fetched_acpkm));
+                acpkm = gost_fetch_cipher(libctx, SN_kuznyechik_ctr_acpkm);
         }
 
         if (acpkm == NULL)
             return 0;
+        EVP_CIPHER_free(ctx->fetched_acpkm);
+        ctx->fetched_acpkm = acpkm;
 
         if (!EVP_EncryptInit_ex(ctx->actx, acpkm, NULL, NULL, NULL))
             return 0;
@@ -439,7 +432,7 @@ static int omac_acpkm_imit_cleanup(GOST_digest_ctx *ctx)
     return 1;
 }
 
-static int omac_acpkm_key(OMAC_ACPKM_CTX *c, const EVP_CIPHER *cipher,
+static int omac_acpkm_key(OSSL_LIB_CTX *libctx, OMAC_ACPKM_CTX *c, const EVP_CIPHER *cipher,
                           const unsigned char *key, size_t key_size)
 {
     int ret = 0;
@@ -450,7 +443,7 @@ static int omac_acpkm_key(OMAC_ACPKM_CTX *c, const EVP_CIPHER *cipher,
         return 0;
     }
 
-    ret = CMAC_ACPKM_Init(c->cmac_ctx, key, key_size, cipher);
+    ret = CMAC_ACPKM_Init(libctx, c->cmac_ctx, key, key_size, cipher);
     if (ret > 0) {
         c->key_set = 1;
     }
@@ -477,10 +470,8 @@ static int omac_acpkm_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *p
                          == NID_id_tc26_cipher_gostr3412_2015_magma_ctracpkm_omac)
                     c->cipher_name = SN_magma_cbc;
             }
-            if ((cipher =
-                 (EVP_CIPHER *)EVP_get_cipherbyname(c->cipher_name)) == NULL
-                && (cipher =
-                    EVP_CIPHER_fetch(NULL, c->cipher_name, NULL)) == NULL) {
+            if ((cipher = gost_fetch_cipher(GOST_digest_ctx_libctx(ctx),
+                                            c->cipher_name)) == NULL) {
                 GOSTerr(GOST_F_OMAC_ACPKM_IMIT_CTRL, GOST_R_CIPHER_NOT_FOUND);
             }
             if (GOST_digest_meth_get_init(GOST_digest_ctx_digest(ctx))(ctx) <= 0) {
@@ -494,10 +485,10 @@ static int omac_acpkm_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *p
             }
             if (arg == 0) {
                 struct gost_mac_key *key = (struct gost_mac_key *)ptr;
-                ret = omac_acpkm_key(c, cipher, key->key, 32);
+                ret = omac_acpkm_key(GOST_digest_ctx_libctx(ctx), c, cipher, key->key, 32);
                 goto set_key_end;
             } else if (arg == 32) {
-                ret = omac_acpkm_key(c, cipher, ptr, 32);
+                ret = omac_acpkm_key(GOST_digest_ctx_libctx(ctx), c, cipher, ptr, 32);
                 goto set_key_end;
             }
             GOSTerr(GOST_F_OMAC_ACPKM_IMIT_CTRL, GOST_R_INVALID_MAC_KEY_SIZE);

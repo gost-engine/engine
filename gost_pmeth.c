@@ -518,7 +518,7 @@ int pkey_gost2001cp_keygen(EVP_PKEY_CTX *ctx, EVP_PKEY *pkey)
     if (!pkey_gost2001_paramgen(ctx, pkey))
         return 0;
     ec = EVP_PKEY_get0(pkey);
-    return gost_ec_keygen(ec);
+    return gost_ec_keygen(NULL, ec);
 }
 
 /* Generates GOST_R3410 2012 key and assigns it using specified type */
@@ -527,7 +527,7 @@ int pkey_gost2012cp_keygen(EVP_PKEY_CTX *ctx, EVP_PKEY *pkey)
     if (!pkey_gost2012_paramgen(ctx, pkey))
         return 0;
 
-    return gost_ec_keygen(EVP_PKEY_get0(pkey));
+    return gost_ec_keygen(NULL, EVP_PKEY_get0(pkey));
 }
 
 /* ----------- sign callbacks --------------------------------------*/
@@ -547,7 +547,8 @@ int pack_sign_cp(ECDSA_SIG *s, int order, unsigned char *sig, size_t *siglen)
     return 1;
 }
 
-int internal_pkey_ec_cp_sign(EC_KEY *ec, int key_type, unsigned char *sig,
+int internal_pkey_ec_cp_sign(OSSL_LIB_CTX *rand_libctx, EC_KEY *ec,
+                             int key_type, unsigned char *sig,
                              size_t *siglen, const unsigned char *tbs,
                              size_t tbs_len)
 {
@@ -578,7 +579,7 @@ int internal_pkey_ec_cp_sign(EC_KEY *ec, int key_type, unsigned char *sig,
     if (*siglen < order)
         return 0;
 
-    unpacked_sig = gost_ec_sign(tbs, tbs_len, ec);
+    unpacked_sig = gost_ec_sign(rand_libctx, tbs, tbs_len, ec);
     if (!unpacked_sig) {
         return 0;
     }
@@ -599,7 +600,7 @@ int pkey_gost_ec_cp_sign(EVP_PKEY_CTX *ctx, unsigned char *sig,
     if (!pkey || !ec)
         return 0;
 
-    return internal_pkey_ec_cp_sign(ec, key_type, sig, siglen, tbs, tbs_len);
+    return internal_pkey_ec_cp_sign(NULL, ec, key_type, sig, siglen, tbs, tbs_len);
 }
 
 /* ------------------- verify callbacks --------------------------- */
@@ -623,6 +624,13 @@ ECDSA_SIG *unpack_cp_signature(const unsigned char *sigbuf, size_t siglen,
     }
     s = BN_bin2bn(sigbuf, siglen / 2, NULL);
     r = BN_bin2bn(sigbuf + siglen / 2, siglen / 2, NULL);
+    if (s == NULL || r == NULL) {
+        GOSTerr(GOST_F_UNPACK_CP_SIGNATURE, ERR_R_MALLOC_FAILURE);
+        BN_free(s);
+        BN_free(r);
+        ECDSA_SIG_free(sig);
+        return NULL;
+    }
     ECDSA_SIG_set0(sig, r, s);
     return sig;
 }

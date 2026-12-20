@@ -14,6 +14,10 @@ set(TEST_ENVIRONMENT_COMMON
         OPENSSL_MODULES=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
         OPENSSL_CRYPTO_LIBRARY=${OPENSSL_CRYPTO_LIBRARY}
         )
+if (TSAN)
+  list(APPEND TEST_ENVIRONMENT_COMMON
+       TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/test/tsan.supp)
+endif()
 
 set(TEST_ENVIRONMENT_ENGINE
         ${TEST_ENVIRONMENT_COMMON}
@@ -112,12 +116,36 @@ else()
 endif()
 add_integration_test(NAME test_context ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
+
+find_package(Threads REQUIRED)
+add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
+                     LINK_LIBS OpenSSL::Crypto Threads::Threads)
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 add_integration_test(NAME test_key_transport ${WITH_PROVIDER})
+
+# The provider in library contexts of their own: the default one does not
+# have it, test/plain.cnf configures nothing
+if (GOST_BUILD_PROVIDER)
+  find_package(Threads REQUIRED)
+  add_executable(test_libctx test_libctx.c)
+  target_link_libraries(test_libctx PRIVATE OpenSSL::Crypto Threads::Threads)
+  add_executable(test_memory test_memory.c)
+  target_link_libraries(test_memory PRIVATE OpenSSL::Crypto)
+  add_test(NAME test_libctx
+           COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_libctx>)
+  set_tests_properties(test_libctx PROPERTIES TIMEOUT 300 ENVIRONMENT
+      "${TEST_ENVIRONMENT_COMMON};OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/plain.cnf;OPENSSL_MODULES=$<TARGET_FILE_DIR:gost_prov>")
+  foreach(_MEMORY_TEST failures secrets)
+    add_test(NAME test_memory-${_MEMORY_TEST}
+             COMMAND ${GOST_TEST_LAUNCHER} $<TARGET_FILE:test_memory> ${_MEMORY_TEST})
+    set_tests_properties(test_memory-${_MEMORY_TEST} PROPERTIES ENVIRONMENT
+        "${TEST_ENVIRONMENT_COMMON};OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/plain.cnf;OPENSSL_MODULES=$<TARGET_FILE_DIR:gost_prov>")
+  endforeach()
+endif()
 
 # CTR-ACPKM-OMAC through plain EVP: test/plain.cnf configures nothing, the
 # test uses the engine directly and loads the provider into a library

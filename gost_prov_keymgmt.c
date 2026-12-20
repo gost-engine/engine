@@ -38,6 +38,7 @@ static OSSL_FUNC_keymgmt_query_operation_name_fn keymgmt_gost2012_512_operation_
 static OSSL_FUNC_keymgmt_validate_fn keymgmt_validate;
 
 typedef struct gost_gen_ctx_st {
+    OSSL_LIB_CTX *rand_libctx;
     int type;
     int sign_param_nid;
     int selection;
@@ -158,7 +159,7 @@ static void keymgmt_gen_cleanup(void *genctx)
     OPENSSL_free(gctx);
 }
 
-void *keymgmt_gen_init(int selection, const OSSL_PARAM params[], int type)
+void *keymgmt_gen_init(void *provctx, int selection, const OSSL_PARAM params[], int type)
 {
     if (!FLAGS_INTERSECT(selection, OSSL_KEYMGMT_SELECT_ALL))
         return NULL;
@@ -172,6 +173,7 @@ void *keymgmt_gen_init(int selection, const OSSL_PARAM params[], int type)
         return NULL;
 
     gctx->type = type;
+    gctx->rand_libctx = ((PROV_CTX *)provctx)->rand_libctx;
     gctx->selection = selection;
     gctx->sign_param_nid = NID_undef;
 
@@ -209,7 +211,7 @@ static void *keymgmt_gen(void *genctx, OSSL_CALLBACK *osslcb, void *cbarg)
         goto end;
 
     if (FLAGS_CONTAIN(gctx->selection, OSSL_KEYMGMT_SELECT_PRIVATE_KEY)
-        && !gost_ec_keygen(key_data->ec))
+        && !gost_ec_keygen(gctx->rand_libctx, key_data->ec))
         goto end;
 
     return key_data;
@@ -831,7 +833,7 @@ typedef void (*fptr_t)(void);
     static OSSL_FUNC_keymgmt_gen_init_fn alg##_gen_init;                                       \
     static void *alg##_gen_init(void *provctx, int selection, const OSSL_PARAM params[])       \
     {                                                                                          \
-        return keymgmt_gen_init(selection, params, type);                                      \
+        return keymgmt_gen_init(provctx, selection, params, type);                             \
     }                                                                                          \
     static OSSL_FUNC_keymgmt_new_fn alg##_new;                                                 \
     static void *alg##_new(void *provctx)                                                      \

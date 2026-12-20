@@ -16,6 +16,7 @@
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
 #include "e_gost_err.h"
+#include "gost_fetch.h"
 #ifdef DEBUG_SIGN
 extern
 void dump_signature(const char *message, const unsigned char *buffer,
@@ -285,7 +286,8 @@ const char *gost_ecp_hw(void)
  * Computes gost_ec signature as ECDSA_SIG structure
  *
  */
-ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
+ECDSA_SIG *gost_ec_sign(OSSL_LIB_CTX *rand_libctx, const unsigned char *dgst,
+                        int dlen, EC_KEY *eckey)
 {
     ECDSA_SIG *newsig = NULL, *ret = NULL;
     BIGNUM *md = NULL;
@@ -302,7 +304,7 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 
     OPENSSL_assert(dgst != NULL && eckey != NULL);
 
-    if (!(ctx = BN_CTX_secure_new())) {
+    if (!(ctx = BN_CTX_secure_new_ex(gost_rand_libctx(rand_libctx)))) {
         GOSTerr(GOST_F_GOST_EC_SIGN, ERR_R_MALLOC_FAILURE);
         return NULL;
     }
@@ -354,7 +356,7 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 
     do {
         do {
-            if (!BN_priv_rand_range(k, order)) {
+            if (!BN_priv_rand_range_ex(k, order, 0, ctx)) {
                 GOSTerr(GOST_F_GOST_EC_SIGN, GOST_R_RNG_ERROR);
                 goto err;
             }
@@ -409,9 +411,12 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
         goto err;
     }
     ECDSA_SIG_set0(newsig, new_r, new_s);
+    new_r = new_s = NULL;
 
     ret = newsig;
  err:
+    BN_free(new_r);
+    BN_free(new_s);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
     if (C)
@@ -615,7 +620,8 @@ int gost_ec_verify(const unsigned char *dgst, int dgst_len,
 
     ECDSA_SIG_get0(sig, &sig_r, &sig_s);
 
-    if (BN_is_zero(sig_s) || BN_is_zero(sig_r) ||
+    if (sig_s == NULL || sig_r == NULL ||
+        BN_is_zero(sig_s) || BN_is_zero(sig_r) ||
         BN_is_negative(sig_s) || BN_is_negative(sig_r) ||
         BN_ucmp(sig_s, order) >= 0 || BN_ucmp(sig_r, order) >= 0) {
         GOSTerr(GOST_F_GOST_EC_VERIFY, GOST_R_SIGNATURE_PARTS_GREATER_THAN_Q);
@@ -849,8 +855,9 @@ int gost_ec_point_mul(const EC_GROUP *group, EC_POINT *r, const BIGNUM *n,
  * or GOST R 34.10-2012 keypair
  *
  */
-int gost_ec_keygen(EC_KEY *ec)
+int gost_ec_keygen(OSSL_LIB_CTX *rand_libctx, EC_KEY *ec)
 {
+    BN_CTX *ctx = NULL;
     BIGNUM *order = NULL, *d = NULL;
     const EC_GROUP *group = (ec) ? EC_KEY_get0_group(ec) : NULL;
     int ok = 0;
@@ -862,7 +869,8 @@ int gost_ec_keygen(EC_KEY *ec)
 
     order = BN_new();
     d = BN_secure_new();
-    if (!order || !d) {
+    ctx = BN_CTX_secure_new_ex(gost_rand_libctx(rand_libctx));
+    if (!order || !d || !ctx) {
         GOSTerr(GOST_F_GOST_EC_KEYGEN, ERR_R_MALLOC_FAILURE);
         goto end;
     }
@@ -873,7 +881,7 @@ int gost_ec_keygen(EC_KEY *ec)
     }
 
     do {
-        if (!BN_priv_rand_range(d, order)) {
+        if (!BN_priv_rand_range_ex(d, order, 0, ctx)) {
             GOSTerr(GOST_F_GOST_EC_KEYGEN, GOST_R_RNG_ERROR);
             goto end;
         }
@@ -887,6 +895,7 @@ int gost_ec_keygen(EC_KEY *ec)
 
     ok = 1;
  end:
+    BN_CTX_free(ctx);
     if (d)
         BN_free(d);
     if (order)

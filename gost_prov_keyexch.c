@@ -38,6 +38,7 @@ static OSSL_FUNC_keyexch_set_ctx_params_fn ecdhe_set_ctx_params;
 static OSSL_FUNC_keyexch_settable_ctx_params_fn ecdhe_settable_ctx_params;
 
 typedef struct {
+    OSSL_LIB_CTX *libctx;
     GOST_KEY_DATA *key_data;
     GOST_KEY_DATA *peer_key_data;
     unsigned char ukm[KEG_UKM_SIZE];
@@ -50,6 +51,8 @@ static void *ecdhe_newctx(void *provctx)
     GOST_ECDHE_CTX *ctx;
 
     ctx = OPENSSL_zalloc(sizeof(*ctx));
+    if (ctx != NULL)
+        ctx->libctx = ((PROV_CTX *)provctx)->libctx;
     return ctx;
 }
 
@@ -253,10 +256,10 @@ static int vko_keg_derive(GOST_ECDHE_CTX *ctx, unsigned char *secret,
     }
 
     if (dgst_nid != NID_undef)
-        return VKO_compute_key(secret, peer, ctx->key_data->ec, ctx->ukm,
+        return VKO_compute_key(ctx->libctx, secret, peer, ctx->key_data->ec, ctx->ukm,
                                ctx->ukm_size, dgst_nid) == (int)len;
 
-    return gost_keg(ctx->ukm, key_type, peer, ctx->key_data->ec,
+    return gost_keg(ctx->libctx, ctx->ukm, key_type, peer, ctx->key_data->ec,
                     secret) == (int)len;
 }
 

@@ -35,7 +35,11 @@ skip_all('No enabled test configs') unless @tests;
 
 plan tests => scalar @tests;
 
-for my $t (@tests) {
+for my $t (@tests) { SKIP: {
+    # An outage of the server is not an error of ours
+    my $silent = Utils::skip_server($t->{host}, $t->{port});
+    skip($silent) if $silent;
+
     my @cmd = (
         $openssl_bin, "s_client",
         "-connect", "$t->{host}:$t->{port}", "-tls1_3", "-no_ign_eof",
@@ -77,10 +81,14 @@ for my $t (@tests) {
         $success = (($status == ProcessInteractor::STATUS_OK)
               and ($output =~ /Connection: close/m));
     }
+    if (!$success and $silent = Utils::skip_server($t->{host}, $t->{port}, 1)) {
+        diag($output);
+        skip($silent);
+    }
     my $info = "TLS1.3 to $t->{host}:$t->{port} ciphersuite=$t->{ciphersuite}"
         ." group=$t->{curve} sigalg=$t->{sigalg}: status=@{[ProcessInteractor::status_str($status)]}, rc=$rc";
     is($success, 1, $info) or diag($output);
-}
+} }
 
 sub end_on_blank {
     my ($response) = @_;

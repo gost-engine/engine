@@ -115,7 +115,7 @@ static void test_decode_rejects_small_order(void)
     ec_legit = EC_KEY_new();
     T(ec_legit != NULL);
     T(fill_GOST_EC_params(ec_legit, NID_id_tc26_gost_3410_2012_256_paramSetA));
-    T(gost_ec_keygen(ec_legit));
+    T(gost_ec_keygen(NULL, ec_legit));
     xp = X509_PUBKEY_new();
     T(xp != NULL);
     T(internal_pub_encode_ec(xp, ec_legit, NID_id_GostR3410_2012_256));
@@ -179,12 +179,12 @@ static void test_legit_roundtrip_cofactor4(void)
     ec = EC_KEY_new();
     T(ec != NULL);
     T(fill_GOST_EC_params(ec, NID_id_tc26_gost_3410_2012_256_paramSetA));
-    T(gost_ec_keygen(ec));
+    T(gost_ec_keygen(NULL, ec));
     group = EC_KEY_get0_group(ec);
     T(gost_ec_pub_key_subgroup_check(group, EC_KEY_get0_public_key(ec)));
 
     memset(digest, 0x24, sizeof(digest));
-    sig = gost_ec_sign(digest, sizeof(digest), ec);
+    sig = gost_ec_sign(NULL, digest, sizeof(digest), ec);
     T(sig != NULL);
     T(gost_ec_verify(digest, sizeof(digest), sig, ec) == 1);
 
@@ -287,7 +287,7 @@ static void test_cache_shared_by_instances(void)
         ec[i] = EC_KEY_new();
         T(ec[i] != NULL);
         T(fill_GOST_EC_params(ec[i], NID_id_tc26_gost_3410_2012_256_paramSetA));
-        T(gost_ec_keygen(ec[i]));
+        T(gost_ec_keygen(NULL, ec[i]));
         r[i].group = EC_KEY_get0_group(ec[i]);
         r[i].pub = EC_KEY_get0_public_key(ec[i]);
         r[i].failed = 0;

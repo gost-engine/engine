@@ -82,6 +82,25 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
+    # Data races: test_threads runs with the engine and with the provider,
+    # test_libctx with several contexts of the provider. No TCL tests, they
+    # start only processes with one thread.
+    gcc-openssl-3-5-10-patch-tsan:
+        runs-on: ubuntu-latest
+        if: ${{ github.event_name != 'schedule' }}
+        env:
+            PATCH_OPENSSL: 1
+            TSAN: -DTSAN=1
+            GOST_SKIP_TCL_TESTS: 1
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+            # ThreadSanitizer does not start with more random bits of mmap()
+            - run: sudo sysctl vm.mmap_rnd_bits=28
+            - run: .github/before_script.sh
+            - run: .github/script.sh
+
     # No ASAN here: the build that the users have, without the sanitizers.
     gcc-provider-openssl-3-5-10-patch-noasan:
         runs-on: ubuntu-latest

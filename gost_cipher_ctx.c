@@ -164,9 +164,13 @@ struct gost_cipher_ctx_st {
     int final_used;
     int block_mask;
     unsigned char final[EVP_MAX_BLOCK_LENGTH]; /* possible final block */
+    OSSL_LIB_CTX *libctx;       /* of the provider */
+    OSSL_LIB_CTX *rand_libctx;  /* for random numbers */
 } /* GOST_cipher_ctx */ ;
 
 static int GOST_cipher_ctx_reset(GOST_cipher_ctx *ctx) {
+    OSSL_LIB_CTX *libctx, *rand_libctx;
+
     if (ctx == NULL)
         return 1;
 
@@ -179,8 +183,12 @@ static int GOST_cipher_ctx_reset(GOST_cipher_ctx *ctx) {
     }
     OPENSSL_free(ctx->cipher_data);
 
+    libctx = ctx->libctx;
+    rand_libctx = ctx->rand_libctx;
     memset(ctx, 0, sizeof(*ctx));
     ctx->iv_len = -1;
+    ctx->libctx = libctx;
+    ctx->rand_libctx = rand_libctx;
     return 1;
 }
 
@@ -194,6 +202,28 @@ GOST_cipher_ctx *GOST_cipher_ctx_new(void)
 
     ctx->iv_len = -1;
     return ctx;
+}
+
+void GOST_cipher_ctx_set_libctx(GOST_cipher_ctx *ctx, OSSL_LIB_CTX *libctx)
+{
+    if (ctx != NULL)
+        ctx->libctx = libctx;
+}
+
+OSSL_LIB_CTX *GOST_cipher_ctx_libctx(const GOST_cipher_ctx *ctx)
+{
+    return ctx != NULL ? ctx->libctx : NULL;
+}
+
+void GOST_cipher_ctx_set_rand_libctx(GOST_cipher_ctx *ctx, OSSL_LIB_CTX *libctx)
+{
+    if (ctx != NULL)
+        ctx->rand_libctx = libctx;
+}
+
+OSSL_LIB_CTX *GOST_cipher_ctx_rand_libctx(const GOST_cipher_ctx *ctx)
+{
+    return ctx != NULL ? ctx->rand_libctx : NULL;
 }
 
 void GOST_cipher_ctx_free(GOST_cipher_ctx *ctx)
@@ -503,7 +533,7 @@ static int gost_cipher_init_internal(GOST_cipher_ctx *ctx,
     }
 
     if (key != NULL || (GOST_cipher_flags(ctx->cipher) & EVP_CIPH_ALWAYS_CALL_INIT)) {
-        if (!GOST_cipher_init_fn(ctx->cipher)(ctx, key, iv, enc))
+        if (GOST_cipher_init_fn(ctx->cipher)(ctx, key, iv, enc) <= 0)
             return 0;
     }
     ctx->buf_len = 0;

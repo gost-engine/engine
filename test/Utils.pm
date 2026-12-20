@@ -1,6 +1,8 @@
 package Utils;
 use strict;
 use warnings;
+use IO::Select;
+use IO::Socket::IP;
 use ProcessInteractor;
 
 # # Implemented using ChatGPT
@@ -79,6 +81,72 @@ sub https_get {
 
     (undef, my $out, my $exitcode) = $proc->wait_for_exit();
     return ($out . $resp, $exitcode);
+}
+
+# How long to wait for a server: for the connection and for the first answer
+my $probe_timeout = 10;
+
+# A usual ClientHello of TLS 1.2, without GOST algorithms
+sub _client_hello {
+    my ($host) = @_;
+    my $ext = sub { pack("n n/a*", @_) };
+    my $extensions = join('',
+        # a server name cannot be an address
+        $host =~ /^[\d.]+$|:/ ? () : $ext->(0, pack("n/a*", pack("C n/a*", 0, $host))),
+        $ext->(10, pack("n/a*", pack("n*", 23, 24))),         # P-256, P-384
+        $ext->(11, pack("C/a*", "\0")),
+        $ext->(13, pack("n/a*", pack("n*", 0x0403, 0x0804, 0x0401))));
+    my $hello = pack("n a32 C/a* n/a* C/a* n/a*", 0x0303,
+        join('', map { chr(int(rand(256))) } 1 .. 32), '',
+        pack("n*", 0xc02f, 0xc030, 0xc02b, 0xc02c, 0x009c, 0x002f), "\0", $extensions);
+    my $handshake = pack("C C n/a*", 1, 0, $hello);
+    return pack("C n n/a*", 22, 0x0301, $handshake);
+}
+
+# Why the server does not respond, undef if it does. Nothing of OpenSSL and of
+# GOST is used here, so an error or a hang of our code is not taken for a
+# silent server. Any answer is good: an alert, a closed connection.
+sub server_is_silent {
+    my ($host, $port) = @_;
+
+    my $socket = IO::Socket::IP->new(
+        PeerHost => $host,
+        PeerPort => $port,
+        Type => SOCK_STREAM,
+        Timeout => $probe_timeout
+    ) or return "no connection: " . ($@ || $!);
+    local $SIG{PIPE} = 'IGNORE';
+    $socket->syswrite(_client_hello($host));
+    my $answer = IO::Select->new($socket)->can_read($probe_timeout);
+    close $socket;
+    return $answer ? undef : "connected, but there is no answer in $probe_timeout seconds";
+}
+
+# The output of the tests that pass is not shown in the CI. The warnings go to
+# the file GOST_TEST_WARNINGS also, .github/script.sh shows them.
+sub warn_skipped {
+    my ($message) = @_;
+
+    warn "# WARNING: $message\n";
+    if ($ENV{GOST_TEST_WARNINGS} && open(my $fh, '>>', $ENV{GOST_TEST_WARNINGS})) {
+        print $fh "$message\n";
+        close $fh;
+    }
+}
+
+# Returns why the tests with the server have to be skipped, undef if they do
+# not. With |again| a server that did respond is asked once more.
+my %silent;
+sub skip_server {
+    my ($host, $port, $again) = @_;
+    my $server = "$host:$port";
+
+    if (!exists $silent{$server} || ($again && !defined $silent{$server})) {
+        my $reason = server_is_silent($host, $port);
+        $silent{$server} = defined $reason ? "$server does not respond ($reason)" : undef;
+        warn_skipped("TLS tests are skipped: $silent{$server}") if defined $reason;
+    }
+    return $silent{$server};
 }
 
 1;

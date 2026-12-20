@@ -22,7 +22,7 @@ mkdir build
 cd build
 cmake -DTLS13_PATCHED_OPENSSL=$TLS_PATCHED -DTLS12_PATCHED_OPENSSL=$TLS_PATCHED \
     -DOPENSSL_ROOT_DIR=$PREFIX \
-    -DOPENSSL_ENGINES_DIR=$PREFIX/engines ${ASAN-} \
+    -DOPENSSL_ENGINES_DIR=$PREFIX/engines ${ASAN-} ${TSAN-} \
     $BUILD_ENGINE $BUILD_PROVIDER ${GOST_CMAKE_ARGS-} \
     ${GOST_TEST_LAUNCHER:+"-DGOST_TEST_LAUNCHER=$GOST_TEST_LAUNCHER"} ..
 
@@ -33,6 +33,15 @@ run_tests() {
         make test CTEST_OUTPUT_ON_FAILURE=1
     fi
 }
+
+# Warnings of the tests, e.g. that a server of the online tests does not respond
+export GOST_TEST_WARNINGS=$PWD/test-warnings.txt
+show_warnings() {
+    if [ -s "$GOST_TEST_WARNINGS" ]; then
+        sort -u "$GOST_TEST_WARNINGS" | sed 's/^/::warning::/'
+    fi
+}
+trap show_warnings EXIT
 
 make
 if [ -z "${COVERITY_BUILD_ONLY-}" ]; then

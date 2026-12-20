@@ -10,12 +10,24 @@ struct gost_digest_ctx_st {
     void* algctx;
     unsigned long flags;
     void* allocated_self;
+    OSSL_LIB_CTX *libctx;       /* of the provider, NULL in the engine */
 };
 
 size_t GOST_digest_ctx_size = sizeof(GOST_digest_ctx);
 
 void* GOST_digest_ctx_data(const GOST_digest_ctx* ctx) {
 	return ctx->algctx;
+}
+
+void GOST_digest_ctx_set_libctx(GOST_digest_ctx *ctx, OSSL_LIB_CTX *libctx)
+{
+    if (ctx)
+        ctx->libctx = libctx;
+}
+
+OSSL_LIB_CTX *GOST_digest_ctx_libctx(const GOST_digest_ctx *ctx)
+{
+    return ctx ? ctx->libctx : NULL;
 }
 
 void GOST_digest_ctx_set_flags(GOST_digest_ctx *ctx, unsigned long flags)

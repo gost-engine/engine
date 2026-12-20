@@ -63,8 +63,12 @@ OSSL_FUNC_keymgmt_match_fn keymgmt_match;
 
 struct provider_ctx_st {
     OSSL_LIB_CTX *libctx;
+    /*
+     * The library context of the application, for random numbers only, see
+     * application_libctx(). NULL is the default one.
+     */
+    OSSL_LIB_CTX *rand_libctx;
     const OSSL_CORE_HANDLE *core_handle;
-    struct proverr_functions_st *proverr_handle;
     /* The entropy source of libcrypto, for a random generator with no parent */
     OSSL_FUNC_get_entropy_fn *get_entropy;
     OSSL_FUNC_cleanup_entropy_fn *cleanup_entropy;

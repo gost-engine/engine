@@ -78,12 +78,12 @@ static int magma_wrap_do(GOST_cipher_ctx *ctx, unsigned char *out,
 
 	if (enc) {
 #if 0
-		return gost_kexp15(cctx->key, 32, NID_magma_ctr, in, NID_magma_mac,
+		return gost_kexp15(GOST_cipher_ctx_libctx(ctx), cctx->key, 32, NID_magma_ctr, in, NID_magma_mac,
 			cctx->key, /* FIXME mac_key, */ cctx->iv, 4, out, &outl);
 #endif
 		return -1;
 	} else {
-		return gost_kimp15(cctx->wrapped, cctx->wrap_count, NID_magma_ctr,
+		return gost_kimp15(GOST_cipher_ctx_libctx(ctx), cctx->wrapped, cctx->wrap_count, NID_magma_ctr,
 		cctx->key+GOSTKEYLEN, NID_magma_mac, cctx->key, cctx->iv, 4, out) > 0 ? GOSTKEYLEN : 0;
 	}
 }
@@ -131,12 +131,12 @@ static int kuznyechik_wrap_do(GOST_cipher_ctx *ctx, unsigned char *out,
 
 	if (enc) {
 #if 0
-		return gost_kexp15(cctx->key, 32, NID_magma_ctr, in, NID_magma_mac,
+		return gost_kexp15(GOST_cipher_ctx_libctx(ctx), cctx->key, 32, NID_magma_ctr, in, NID_magma_mac,
 			cctx->key, /* FIXME mac_key, */ cctx->iv, 4, out, &outl);
 #endif
 		return -1;
 	} else {
-		return gost_kimp15(cctx->wrapped, cctx->wrap_count, NID_kuznyechik_ctr,
+		return gost_kimp15(GOST_cipher_ctx_libctx(ctx), cctx->wrapped, cctx->wrap_count, NID_kuznyechik_ctr,
 		cctx->key+GOSTKEYLEN, NID_kuznyechik_mac, cctx->key, cctx->iv, 8, out) > 0 ? GOSTKEYLEN : 0;
 	}
 }
