@@ -116,6 +116,10 @@ else()
 endif()
 add_integration_test(NAME test_context ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
+
+find_package(Threads REQUIRED)
+add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
+                     LINK_LIBS OpenSSL::Crypto Threads::Threads)
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})

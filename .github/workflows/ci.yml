@@ -82,13 +82,14 @@ jobs:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
-    # Data races, test_libctx uses the provider in several threads.
-    gcc-provider-openssl-3-5-10-patch-tsan:
+    # Data races: test_threads runs with the engine and with the provider,
+    # test_libctx with several contexts of the provider. No TCL tests, they
+    # start only processes with one thread.
+    gcc-openssl-3-5-10-patch-tsan:
         runs-on: ubuntu-latest
         if: ${{ github.event_name != 'schedule' }}
         env:
             PATCH_OPENSSL: 1
-            GOST_BUILD_ENGINE: OFF
             TSAN: -DTSAN=1
             GOST_SKIP_TCL_TESTS: 1
         steps:
