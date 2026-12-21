@@ -122,10 +122,13 @@ add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto Threads::Threads)
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
+add_integration_test(NAME test_bad_input ${WITH_ENGINE} ${WITH_PROVIDER}
+                     LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 add_integration_test(NAME test_key_transport ${WITH_PROVIDER})
+add_integration_test(NAME test_key_check ${WITH_PROVIDER})
 
 # The provider in library contexts of their own: the default one does not
 # have it, test/plain.cnf configures nothing

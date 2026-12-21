@@ -164,10 +164,10 @@ static const unsigned char E_acpkm_master[] = {
 };
 static const unsigned char P_acpkm_master[sizeof(E_acpkm_master)] = { 0 };
 /*
- * Other modes (ofb, cbc, cfb) is impossible to test to match GOST R
- * 34.13-2015 test vectors exactly, due to these vectors having exceeding
- * IV length value (m) = 256 bits, while openssl have hard-coded limit
- * of maximum IV length of 128 bits (EVP_MAX_IV_LENGTH).
+ * Other modes (ofb, cbc, cfb) cannot be tested here with the vectors of
+ * GOST R 34.13-2015 as they are: the IV has m = 256 bits, while openssl has
+ * a hard-coded limit of 128 bits (EVP_MAX_IV_LENGTH). test/07-standards.t
+ * splits these vectors into two messages with a usual IV.
  * Also, current grasshopper code having fixed IV length of 128 bits.
  *
  * Thus, new test vectors are generated with truncated 128-bit IV using

@@ -110,11 +110,16 @@ static void *gost_asym_cipher_dupctx(void *vctx)
     dst->ukm_size = src->ukm_size;
 
     if (src->key_data != NULL) {
-        dst->key_data = keymgmt_dup(src->key_data,
-                                    OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS
-                                    | OSSL_KEYMGMT_SELECT_KEYPAIR);
+        int selection = OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS;
+
+        /* Only the public key of the recipient is known for encryption */
+        if (EC_KEY_get0_private_key(src->key_data->ec) != NULL)
+            selection |= OSSL_KEYMGMT_SELECT_PRIVATE_KEY;
+        if (EC_KEY_get0_public_key(src->key_data->ec) != NULL)
+            selection |= OSSL_KEYMGMT_SELECT_PUBLIC_KEY;
+        dst->key_data = keymgmt_dup(src->key_data, selection);
         if (dst->key_data == NULL) {
-            OPENSSL_free(dst);
+            gost_asym_cipher_freectx(dst);
             return NULL;
         }
     }

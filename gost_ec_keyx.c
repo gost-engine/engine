@@ -215,6 +215,12 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
         return 0;
     }
 
+    /* A CMS message can have no key of the sender */
+    if (key != NULL && (peer_key == NULL || EVP_PKEY_get0(peer_key) == NULL)) {
+        GOSTerr(GOST_F_PKEY_GOST_EC_DERIVE, GOST_R_NO_PEER_KEY);
+        return 0;
+    }
+
     /* VKO */
     if (data->vko_dgst_nid) {
         if (!key) {
@@ -638,12 +644,18 @@ static int pkey_GOST_ECcp_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
         goto err;
     }
 
+    /* The message comes from the peer */
+    if (ASN1_STRING_length(gkt->key_agreement_info->eph_iv) != 8
+        || ASN1_STRING_length(gkt->key_info->encrypted_key) != 32
+        || ASN1_STRING_length(gkt->key_info->imit) != 4) {
+        GOSTerr(GOST_F_PKEY_GOST_ECCP_DECRYPT,
+                GOST_R_ERROR_PARSING_KEY_TRANSPORT_INFO);
+        goto err;
+    }
+
     gost_init(&ctx, param->sblock);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_agreement_info->eph_iv) == 8);
     memcpy(wrappedKey, ASN1_STRING_get0_data(gkt->key_agreement_info->eph_iv), 8);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_info->encrypted_key) == 32);
     memcpy(wrappedKey + 8, ASN1_STRING_get0_data(gkt->key_info->encrypted_key), 32);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_info->imit) == 4);
     memcpy(wrappedKey + 40, ASN1_STRING_get0_data(gkt->key_info->imit), 4);
 
     EVP_PKEY_get_default_digest_nid(priv, &dgst_nid);
@@ -722,6 +734,11 @@ static int pkey_gost2018_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
     }
 
     eph_key = X509_PUBKEY_get(pst->ephem_key);
+    /* The key comes from the peer, it can be of any type */
+    if (eph_key != NULL && EVP_PKEY_base_id(eph_key) != pkey_nid) {
+        GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT, GOST_R_INCOMPATIBLE_PEER_KEY);
+        goto err;
+    }
 /*
  * TODO beldmit
    1.  Checks the next three conditions fulfilling and terminates the
@@ -741,8 +758,10 @@ static int pkey_gost2018_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
     }
 
     if (data->shared_ukm_size == 0 && pst->ukm != NULL) {
-        if (EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
-        ASN1_STRING_length(pst->ukm), (void *)ASN1_STRING_get0_data(pst->ukm)) < 0) {
+        if (ASN1_STRING_length(pst->ukm) != 32
+            || EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
+                                 ASN1_STRING_length(pst->ukm),
+                                 (void *)ASN1_STRING_get0_data(pst->ukm)) <= 0) {
             GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT, GOST_R_UKM_NOT_SET);
             goto err;
         }

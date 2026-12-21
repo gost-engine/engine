@@ -158,6 +158,56 @@ static int test_contexts_cipher(const char *name, const int enc, int acpkm)
     return ret;
 }
 
+/*
+ * The data in pieces of any length give the same as all of them at once. It
+ * is more than two sections of the CryptoPro key meshing (1024 bytes).
+ */
+static int test_pieces_cipher(const char *name, int enc)
+{
+    /* the pieces end inside of a block and cross its end in all ways */
+    static const int pieces[] = { 1, 7, 8, 3, 13, 16, 5, 33, 2, 100, 15, 17 };
+    enum { SIZE = 2 * 1024 + 240 };
+    static unsigned char in[SIZE], b[SIZE + 16], c[SIZE + 16];
+    unsigned char K[32] = {1}, iv[16] = {1};
+    EVP_CIPHER_CTX *ctx;
+    EVP_CIPHER *type;
+    int i, n, outlen, total = 0, pos = 0, test = 0;
+
+    ERR_set_mark();
+    T((type = (EVP_CIPHER *)EVP_get_cipherbyname(name))
+      || (type = EVP_CIPHER_fetch(NULL, name, NULL)));
+    ERR_pop_to_mark();
+    printf(cBLUE "%s in pieces test for %s" cNORM "\n",
+           enc ? "Encryption" : "Decryption", name);
+
+    for (i = 0; i < SIZE; i++)
+	in[i] = (unsigned char)(i * 7 + (i >> 8));
+    T(ctx = EVP_CIPHER_CTX_new());
+    T(EVP_CipherInit_ex(ctx, type, NULL, K, iv, enc));
+    T(EVP_CIPHER_CTX_set_padding(ctx, 0));
+    T(EVP_CipherUpdate(ctx, b, &outlen, in, SIZE));
+    T(outlen == SIZE);
+    T(EVP_CipherFinal_ex(ctx, b + outlen, &outlen));
+    EVP_CIPHER_CTX_free(ctx);
+
+    T(ctx = EVP_CIPHER_CTX_new());
+    T(EVP_CipherInit_ex(ctx, type, NULL, K, iv, enc));
+    T(EVP_CIPHER_CTX_set_padding(ctx, 0));
+    for (i = 0; pos < SIZE; i++, pos += n) {
+	n = pieces[i % (sizeof(pieces) / sizeof(pieces[0]))];
+	if (n > SIZE - pos)
+	    n = SIZE - pos;
+	T(EVP_CipherUpdate(ctx, c + total, &outlen, in + pos, n));
+	total += outlen;
+    }
+    T(EVP_CipherFinal_ex(ctx, c + total, &outlen));
+    total += outlen;
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(type);
+    TEST_ASSERT(total != SIZE || memcmp(c, b, SIZE));
+    return test;
+}
+
 static int test_contexts_digest_or_legacy_mac(const EVP_MD *type, int mac)
 {
     int ret = 0, test = 0;
@@ -405,6 +455,8 @@ int main(int argc, char **argv)
     for (tc = testcases_ciphers; tc->name; tc++) {
 	ret |= test_contexts_cipher(tc->name, 1, tc->acpkm);
 	ret |= test_contexts_cipher(tc->name, 0, tc->acpkm);
+	ret |= test_pieces_cipher(tc->name, 1);
+	ret |= test_pieces_cipher(tc->name, 0);
     }
     const struct testcase_digest *td;
     for (td = testcases_digests; td->name; td++) {

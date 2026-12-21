@@ -156,6 +156,52 @@ static void test_wrong_values(EVP_PKEY *pkey)
     printf("wrong algorithm identifiers: rejected\n");
 }
 
+/* A copy of a context has the key, the cipher and the UKM */
+static void test_copies(EVP_PKEY *pkey)
+{
+    unsigned char key[32] = { 1 }, ukm[32] = { 2 }, out[512], got[32];
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    EVP_PKEY *pub;
+    size_t i;
+    int derlen;
+
+    /* only the public key is known for encryption */
+    T((derlen = i2d_PUBKEY(pkey, &der)) > 0);
+    p = der;
+    T(pub = d2i_PUBKEY(NULL, &p, derlen));
+    OPENSSL_free(der);
+
+    for (i = 0; i < N_WRAPS; i++) {
+        OSSL_PARAM params[2];
+        EVP_PKEY_CTX *ctx, *copy;
+        size_t outlen = sizeof(out), gotlen = sizeof(got);
+
+        T(ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pub, NULL));
+        T(EVP_PKEY_encrypt_init(ctx) > 0);
+        params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_CIPHER,
+                                                     (char *)wraps[i].cipher, 0);
+        params[1] = OSSL_PARAM_construct_end();
+        T(EVP_PKEY_CTX_set_params(ctx, params) > 0);
+        T(set_octets(ctx, OSSL_EXCHANGE_PARAM_KDF_UKM, ukm, wraps[i].ukm_len) > 0);
+        T(copy = EVP_PKEY_CTX_dup(ctx));
+        EVP_PKEY_CTX_free(ctx);
+        T(EVP_PKEY_encrypt(copy, out, &outlen, key, sizeof(key)) > 0);
+        EVP_PKEY_CTX_free(copy);
+
+        T(ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL));
+        T(EVP_PKEY_decrypt_init(ctx) > 0);
+        T(set_algorithm(ctx, wraps[i].alg_nid) > 0);
+        T(copy = EVP_PKEY_CTX_dup(ctx));
+        EVP_PKEY_CTX_free(ctx);
+        T(EVP_PKEY_decrypt(copy, got, &gotlen, out, outlen) > 0);
+        EVP_PKEY_CTX_free(copy);
+        T(gotlen == sizeof(key) && memcmp(got, key, sizeof(key)) == 0);
+        printf("%s: copies of the contexts work\n", wraps[i].cipher);
+    }
+    EVP_PKEY_free(pub);
+}
+
 int main(void)
 {
     EVP_PKEY *pkey;
@@ -164,6 +210,7 @@ int main(void)
     pkey = keygen();
     test_algorithms(pkey);
     test_wrong_values(pkey);
+    test_copies(pkey);
     EVP_PKEY_free(pkey);
     return 0;
 }
