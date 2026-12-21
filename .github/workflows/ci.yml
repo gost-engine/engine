@@ -205,6 +205,7 @@ jobs:
             SETARCH: "setarch i386"
             APT_INSTALL: gcc-multilib
             PATCH_OPENSSL: 1
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON
         steps:
             - uses: actions/checkout@v7
               with:
@@ -214,12 +215,13 @@ jobs:
 
     gcc-openssl-4-0-0-x86:
         runs-on: ubuntu-24.04  # -m32 build; ubuntu-latest is 26.04 since 11/2026
-        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         env:
             CFLAGS: -m32
             LDFLAGS: -m32
             SETARCH: "setarch i386"
             APT_INSTALL: gcc-multilib
+            PATCH_OPENSSL: 1
+            GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON
             OPENSSL_BRANCH: openssl-4.0.0
         steps:
             - uses: actions/checkout@v7

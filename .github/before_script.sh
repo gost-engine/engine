@@ -8,7 +8,7 @@ sudo ./cpanm --notest Test2::V0 > build.log 2>&1 \
     || (cat build.log && exit 1)
 
 if [ "${APT_INSTALL-}" ]; then
-    sudo apt-get update
+    # sudo apt-get update
     sudo apt-get install -y $APT_INSTALL
 fi
 
