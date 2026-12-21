@@ -1,0 +1,41 @@
+CMS: find the OID of a provider digest by its name, OpenSSL 4.0.
+
+Backport of the commit 297dcb966c120115ea1fcc369cf2c1b961493f4b, "Digests
+Algorithm find from name" by Stas Mors,
+https://github.com/openssl/openssl/pull/30206 (merged, in OpenSSL 4.1.0).
+
+It is for the digests of a provider that have no NID in EVP_MD. The GOST
+digests have it with pkcs12/openssl-pkcs12-provider-pbe-4.0.patch, so nothing
+of GOST fails without this patch now. It keeps CMS the same as in 4.1, and
+openssl-cms-null_digest-4.0.patch needs it. Apply after
+openssl-cms-md_fetch-4.0.patch.
+
+diff --git a/openssl/crypto/asn1/x_algor.c b/openssl/crypto/asn1/x_algor.c
+index 72b1fc8b1..5050adb8f 100644
+--- a/openssl/crypto/asn1/x_algor.c
++++ b/openssl/crypto/asn1/x_algor.c
+@@ -89,8 +89,10 @@ int X509_ALGOR_set_md(X509_ALGOR *alg, const EVP_MD *md)
+ {
+     int type = md->flags & EVP_MD_FLAG_DIGALGID_ABSENT ? V_ASN1_UNDEF
+                                                        : V_ASN1_NULL;
++    int md_type = EVP_MD_type(md);
+ 
+-    return X509_ALGOR_set0(alg, OBJ_nid2obj(EVP_MD_get_type(md)), type, NULL);
++    ASN1_OBJECT *obj = (md_type == NID_undef) ? OBJ_txt2obj(EVP_MD_get0_name(md), 0) : OBJ_nid2obj(md_type);
++    return X509_ALGOR_set0(alg, obj, type, NULL);
+ }
+ 
+ int X509_ALGOR_cmp(const X509_ALGOR *a, const X509_ALGOR *b)
+diff --git a/openssl/crypto/cms/cms_lib.c b/openssl/crypto/cms/cms_lib.c
+index e5fc67fb9..82bf01df2 100644
+--- a/openssl/crypto/cms/cms_lib.c
++++ b/openssl/crypto/cms/cms_lib.c
+@@ -473,7 +473,7 @@ int ossl_cms_DigestAlgorithm_find_ctx(EVP_MD_CTX *mctx, BIO *chain,
+             return 0;
+         }
+         BIO_get_md_ctx(chain, &mtmp);
+-        if (EVP_MD_CTX_get_type(mtmp) == nid
++        if (EVP_MD_CTX_get_type(mtmp) == nid || OBJ_sn2nid(EVP_MD_CTX_get0_name(mtmp)) == nid
+             /*
+              * Workaround for broken implementations that use signature
+              * algorithm OID instead of digest.
