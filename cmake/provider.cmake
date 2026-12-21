@@ -5,10 +5,14 @@ set(GOST_PROV_SOURCE_FILES
         gost_prov_digest.c
         gost_prov_mac.c
         gost_prov_keymgmt.c
+        gost_prov_keymgmt_mac.c
+        gost_prov_signature_mac.c
         gost_prov_encoder.c
         gost_prov_signature.c
         gost_prov_decoder.c
         gost_prov_keyexch.c
+        gost_prov_asym_cipher.c
+        gost_prov_rand.c
         gost_prov_tls.c
         gost_prov_tls.h
         gost_cipher_ctx.c
@@ -27,7 +31,7 @@ set_target_properties(gost_prov PROPERTIES
   PREFIX "" OUTPUT_NAME "gostprov" SUFFIX ${CMAKE_SHARED_LIBRARY_SUFFIX}
   COMPILE_DEFINITIONS "BUILDING_GOST_PROVIDER;OPENSSL_NO_DYNAMIC_ENGINE"
   )
-target_link_libraries(gost_prov PRIVATE gost_core libprov)
+target_link_libraries(gost_prov PRIVATE gost_core libprov ${CMAKE_DL_LIBS})
 
 if (NOT MSVC)
   # The GOST provider in library form
@@ -38,7 +42,7 @@ if (NOT MSVC)
     OUTPUT_NAME "gostprov"
     COMPILE_DEFINITIONS "BUILDING_GOST_PROVIDER;BUILDING_PROVIDER_AS_LIBRARY;OPENSSL_NO_DYNAMIC_ENGINE"
     )
-  target_link_libraries(lib_gost_prov PRIVATE gost_core libprov)
+  target_link_libraries(lib_gost_prov PRIVATE gost_core libprov ${CMAKE_DL_LIBS})
 endif()
 
 install(TARGETS gost_prov EXPORT GostProviderConfig

@@ -22,6 +22,7 @@
 #include "e_gost_err.h"
 #include "gost_keywrap.h"
 #include "gost_lcl.h"
+#include "gost_fetch.h"
 #include "gost_tls12_additional.h"
 
 int internal_compute_ecdh(unsigned char *out, size_t *out_len,
@@ -84,7 +85,7 @@ exit:
 
 /* Implementation of CryptoPro VKO 34.10-2001/2012 algorithm */
 
-int VKO_compute_key(unsigned char *shared_key,
+int VKO_compute_key(OSSL_LIB_CTX *libctx, unsigned char *shared_key,
                     const EC_POINT *pub_key, const EC_KEY *priv_key,
                     const unsigned char *ukm, const size_t ukm_size,
                     const int vko_dgst_nid)
@@ -92,10 +93,10 @@ int VKO_compute_key(unsigned char *shared_key,
     unsigned char *ecdh_secret = NULL;
     size_t secret_len = 0;
     EVP_MD_CTX *mdctx = NULL;
-    const EVP_MD *md = NULL;
+    EVP_MD *md = NULL;
     int ret = 0;
 
-    md = EVP_get_digestbynid(vko_dgst_nid);
+    md = gost_fetch_md(libctx, OBJ_nid2sn(vko_dgst_nid));
     if (!md) {
         GOSTerr(GOST_F_VKO_COMPUTE_KEY, GOST_R_INVALID_DIGEST_TYPE);
         goto exit;
@@ -129,6 +130,7 @@ int VKO_compute_key(unsigned char *shared_key,
     ret = (EVP_MD_size(md) > 0) ? EVP_MD_size(md) : 0;
 exit:
 
+    EVP_MD_free(md);
     EVP_MD_CTX_free(mdctx);
     OPENSSL_free(ecdh_secret);
 
@@ -139,7 +141,7 @@ exit:
  * KEG Algorithm described in R 1323565.1.020-2018 6.4.5.1.
  * keyout expected to be 64 bytes
  * */
-static int gost_keg(const unsigned char *ukm_source, int pkey_nid,
+int gost_keg(OSSL_LIB_CTX *libctx, const unsigned char *ukm_source, int pkey_nid,
                     const EC_POINT *pub_key, const EC_KEY *priv_key,
                     unsigned char *keyout)
 {
@@ -158,7 +160,7 @@ static int gost_keg(const unsigned char *ukm_source, int pkey_nid,
     switch (pkey_nid) {
     case NID_id_GostR3410_2012_512:
         keylen =
-            VKO_compute_key(keyout, pub_key, priv_key, real_ukm, 16,
+            VKO_compute_key(libctx, keyout, pub_key, priv_key, real_ukm, 16,
                             NID_id_GostR3411_2012_512);
         return (keylen) ? keylen : 0;
         break;
@@ -167,7 +169,7 @@ static int gost_keg(const unsigned char *ukm_source, int pkey_nid,
         {
             unsigned char tmpkey[32];
             keylen =
-              VKO_compute_key(tmpkey, pub_key, priv_key, real_ukm, 16,
+              VKO_compute_key(libctx, tmpkey, pub_key, priv_key, real_ukm, 16,
                   NID_id_GostR3411_2012_256);
 
             if (keylen == 0)
@@ -213,13 +215,19 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
         return 0;
     }
 
+    /* A CMS message can have no key of the sender */
+    if (key != NULL && (peer_key == NULL || EVP_PKEY_get0(peer_key) == NULL)) {
+        GOSTerr(GOST_F_PKEY_GOST_EC_DERIVE, GOST_R_NO_PEER_KEY);
+        return 0;
+    }
+
     /* VKO */
     if (data->vko_dgst_nid) {
         if (!key) {
             *keylen = data->vko_dgst_nid == NID_id_GostR3411_2012_256? 32 : 64;
             return 1;
         }
-        *keylen = VKO_compute_key(key,
+        *keylen = VKO_compute_key(NULL, key,
                                   EC_KEY_get0_public_key(EVP_PKEY_get0(peer_key)),
                                   (EC_KEY *)EVP_PKEY_get0(my_key),
                                   data->shared_ukm, data->shared_ukm_size,
@@ -248,7 +256,7 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
                 dgst_nid = NID_id_GostR3411_2012_256;
 
             *keylen =
-                VKO_compute_key(key,
+                VKO_compute_key(NULL, key,
                                 EC_KEY_get0_public_key(EVP_PKEY_get0(peer_key)),
                                 (EC_KEY *)EVP_PKEY_get0(my_key),
                                 data->shared_ukm, 8, dgst_nid);
@@ -262,7 +270,7 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
                 return 1;
             }
 
-            *keylen = gost_keg(data->shared_ukm, EVP_PKEY_id(my_key),
+            *keylen = gost_keg(NULL, data->shared_ukm, EVP_PKEY_id(my_key),
                                EC_KEY_get0_public_key(EVP_PKEY_get0(peer_key)),
                                (EC_KEY *)EVP_PKEY_get0(my_key), key);
             return (*keylen) ? 1 : 0;
@@ -328,7 +336,7 @@ static int pkey_GOST_ECcp_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
             sec_key = EVP_PKEY_new();
             if (!EVP_PKEY_assign(sec_key, EVP_PKEY_base_id(pubk), EC_KEY_new())
                 || !EVP_PKEY_copy_parameters(sec_key, pubk)
-                || !gost_ec_keygen(EVP_PKEY_get0(sec_key))) {
+                || !gost_ec_keygen(NULL, EVP_PKEY_get0(sec_key))) {
                 GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT,
                         GOST_R_ERROR_COMPUTING_SHARED_KEY);
                 goto err;
@@ -341,7 +349,7 @@ static int pkey_GOST_ECcp_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
         if (dgst_nid == NID_id_GostR3411_2012_512)
             dgst_nid = NID_id_GostR3411_2012_256;
 
-        if (!VKO_compute_key(shared_key,
+        if (!VKO_compute_key(NULL, shared_key,
                              EC_KEY_get0_public_key(EVP_PKEY_get0(pubk)),
                              EVP_PKEY_get0(sec_key), ukm, 8, dgst_nid)) {
             GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT,
@@ -349,7 +357,10 @@ static int pkey_GOST_ECcp_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
             goto err;
         }
         gost_init(&cctx, param->sblock);
-        keyWrapCryptoPro(&cctx, shared_key, ukm, key, crypted_key);
+        if (!keyWrapCryptoPro(&cctx, shared_key, ukm, key, crypted_key)) {
+            GOSTerr(GOST_F_PKEY_GOST_ECCP_ENCRYPT, GOST_R_RNG_ERROR);
+            goto err;
+        }
     }
     gkt = GOST_KEY_TRANSPORT_new();
     if (!gkt) {
@@ -472,7 +483,7 @@ static int pkey_gost2018_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
 
       if (!EVP_PKEY_assign(sec_key, EVP_PKEY_base_id(pubk), EC_KEY_new())
           || !EVP_PKEY_copy_parameters(sec_key, pubk)
-          || !gost_ec_keygen(EVP_PKEY_get0(sec_key))) {
+          || !gost_ec_keygen(NULL, EVP_PKEY_get0(sec_key))) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT,
             GOST_R_ERROR_COMPUTING_SHARED_KEY);
         goto err;
@@ -488,7 +499,7 @@ static int pkey_gost2018_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
         data->shared_ukm_size = 32;
     }
 
-    if (gost_keg(data->shared_ukm, pkey_nid,
+    if (gost_keg(NULL, data->shared_ukm, pkey_nid,
                  EC_KEY_get0_public_key(EVP_PKEY_get0(pubk)),
                  EVP_PKEY_get0(sec_key), expkeys) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT,
@@ -496,7 +507,7 @@ static int pkey_gost2018_encrypt(EVP_PKEY_CTX *pctx, unsigned char *out,
         goto err;
     }
 
-    if (gost_kexp15(key, key_len, data->cipher_nid, expkeys + 32,
+    if (gost_kexp15(NULL, key, key_len, data->cipher_nid, expkeys + 32,
                     mac_nid, expkeys + 0, data->shared_ukm + 24, iv_len,
                     exp_buf, &exp_len) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_ENCRYPT, GOST_R_CANNOT_PACK_EPHEMERAL_KEY);
@@ -633,19 +644,25 @@ static int pkey_GOST_ECcp_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
         goto err;
     }
 
+    /* The message comes from the peer */
+    if (ASN1_STRING_length(gkt->key_agreement_info->eph_iv) != 8
+        || ASN1_STRING_length(gkt->key_info->encrypted_key) != 32
+        || ASN1_STRING_length(gkt->key_info->imit) != 4) {
+        GOSTerr(GOST_F_PKEY_GOST_ECCP_DECRYPT,
+                GOST_R_ERROR_PARSING_KEY_TRANSPORT_INFO);
+        goto err;
+    }
+
     gost_init(&ctx, param->sblock);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_agreement_info->eph_iv) == 8);
     memcpy(wrappedKey, ASN1_STRING_get0_data(gkt->key_agreement_info->eph_iv), 8);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_info->encrypted_key) == 32);
     memcpy(wrappedKey + 8, ASN1_STRING_get0_data(gkt->key_info->encrypted_key), 32);
-    OPENSSL_assert(ASN1_STRING_length(gkt->key_info->imit) == 4);
     memcpy(wrappedKey + 40, ASN1_STRING_get0_data(gkt->key_info->imit), 4);
 
     EVP_PKEY_get_default_digest_nid(priv, &dgst_nid);
     if (dgst_nid == NID_id_GostR3411_2012_512)
         dgst_nid = NID_id_GostR3411_2012_256;
 
-    if (!VKO_compute_key(sharedKey,
+    if (!VKO_compute_key(NULL, sharedKey,
                          EC_KEY_get0_public_key(EVP_PKEY_get0(peerkey)),
                          EVP_PKEY_get0(priv), wrappedKey, 8, dgst_nid)) {
         GOSTerr(GOST_F_PKEY_GOST_ECCP_DECRYPT,
@@ -717,6 +734,11 @@ static int pkey_gost2018_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
     }
 
     eph_key = X509_PUBKEY_get(pst->ephem_key);
+    /* The key comes from the peer, it can be of any type */
+    if (eph_key != NULL && EVP_PKEY_base_id(eph_key) != pkey_nid) {
+        GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT, GOST_R_INCOMPATIBLE_PEER_KEY);
+        goto err;
+    }
 /*
  * TODO beldmit
    1.  Checks the next three conditions fulfilling and terminates the
@@ -736,14 +758,16 @@ static int pkey_gost2018_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
     }
 
     if (data->shared_ukm_size == 0 && pst->ukm != NULL) {
-        if (EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
-        ASN1_STRING_length(pst->ukm), (void *)ASN1_STRING_get0_data(pst->ukm)) < 0) {
+        if (ASN1_STRING_length(pst->ukm) != 32
+            || EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
+                                 ASN1_STRING_length(pst->ukm),
+                                 (void *)ASN1_STRING_get0_data(pst->ukm)) <= 0) {
             GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT, GOST_R_UKM_NOT_SET);
             goto err;
         }
     }
 
-    if (gost_keg(data->shared_ukm, pkey_nid,
+    if (gost_keg(NULL, data->shared_ukm, pkey_nid,
                  EC_KEY_get0_public_key(EVP_PKEY_get0(eph_key)),
                  EVP_PKEY_get0(priv), expkeys) <= 0) {
         GOSTerr(GOST_F_PKEY_GOST2018_DECRYPT,
@@ -751,7 +775,7 @@ static int pkey_gost2018_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
         goto err;
     }
 
-    if (gost_kimp15(ASN1_STRING_get0_data(pst->psexp),
+    if (gost_kimp15(NULL, ASN1_STRING_get0_data(pst->psexp),
                     ASN1_STRING_length(pst->psexp), data->cipher_nid,
                     expkeys + 32, mac_nid, expkeys + 0, data->shared_ukm + 24,
                     iv_len, key) <= 0) {

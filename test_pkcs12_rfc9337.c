@@ -486,7 +486,7 @@ int main(void)
      * Full RFC 9337 §4 cipher set. The OMAC variants round-trip via the
      * AEAD ctrl trio (EVP_CTRL_AEAD_TLS1_AAD/SET_TAG/GET_TAG) wired in
      * gost_grasshopper_cipher.c / gost_crypt.c (Phase 13b) plus the
-     * kdf_seed lifecycle fix in gost2015_acpkm_omac_init +
+     * kdf_seed lifecycle fix in gost2015_acpkm_omac_keys +
      * {grasshopper,magma}_set_asn1_parameters (Phase 13b'). See
      * notes.md "Phase 13 — OMAC PKCS#12 round-trip investigation".
      */

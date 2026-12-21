@@ -10,8 +10,10 @@
 #
 # Env (set by ctest from tests.cmake):
 #   OPENSSL_PROGRAM   path to openssl binary
-#   OPENSSL_CONF      points at engine.cnf so gost loads on every call
-#   OPENSSL_ENGINES   path to gost.so
+#   OPENSSL_CONF      points at engine.cnf or provider.cnf so gost loads on
+#                     every call
+#   OPENSSL_ENGINES   path to gost.so, or
+#   OPENSSL_MODULES   path to gostprov.so
 
 set -eu
 

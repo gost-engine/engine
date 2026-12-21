@@ -13,7 +13,9 @@
 # pragma warning(pop)
 #endif
 #include "gost_lcl.h"
+#include <openssl/core_names.h>
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <openssl/rand.h>
 #include <openssl/err.h>
 #include <openssl/asn1.h>
@@ -21,7 +23,6 @@
 #include <openssl/ec.h>
 #include <openssl/bn.h>
 #include <openssl/store.h>
-#include <openssl/engine.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -50,6 +51,28 @@
 	     else \
 		 printf(cGREEN "  Test passed" cNORM "\n");}
 
+/* The test runs with the engine or with the provider */
+static int provider;
+
+/* Generate a key, the providers do not know the NIDs of the algorithms */
+static EVP_PKEY_CTX *keygen_ctx(const char *algname)
+{
+    EVP_PKEY_CTX *ctx;
+
+    if (provider) {
+	T(ctx = EVP_PKEY_CTX_new_from_name(NULL, algname, NULL));
+    } else {
+	EVP_PKEY *type;
+
+	T(type = EVP_PKEY_new());
+	T(EVP_PKEY_set_type_str(type, algname, strlen(algname)));
+	T(ctx = EVP_PKEY_CTX_new(type, NULL));
+	EVP_PKEY_free(type);
+    }
+    T(EVP_PKEY_keygen_init(ctx) > 0);
+    return ctx;
+}
+
 struct test_sign {
     const char *name;
     int nid;
@@ -69,7 +92,7 @@ static struct test_sign test_signs[] = {
     D(NID_id_tc26_gost_3410_2012_512_paramSetA,   512, "A"),
     D(NID_id_tc26_gost_3410_2012_512_paramSetB,   512, "B"),
     D(NID_id_tc26_gost_3410_2012_512_paramSetC,   512, "C"),
-    0
+    { 0 }
 };
 #undef D
 
@@ -103,6 +126,40 @@ static void print_test_result(int err)
 	ERR_print_errors_fp(stderr);
 }
 
+/*
+ * The curve in SubjectPublicKeyInfo and, if raw is not NULL, the public key:
+ * X||Y in little endian
+ */
+static int encoded_curve(EVP_PKEY *pkey, unsigned char **raw, size_t *raw_len)
+{
+    X509_PUBKEY *pub = NULL;
+    X509_ALGOR *alg;
+    const void *pval;
+    int ptype, nid, len;
+    const unsigned char *p;
+    STACK_OF(ASN1_TYPE) *seq;
+
+    T(X509_PUBKEY_set(&pub, pkey));
+    T(X509_PUBKEY_get0_param(NULL, &p, &len, &alg, pub));
+    if (raw) {
+	ASN1_OCTET_STRING *str;
+
+	T(str = d2i_ASN1_OCTET_STRING(NULL, &p, len));
+	*raw_len = ASN1_STRING_length(str);
+	T(*raw = OPENSSL_memdup(ASN1_STRING_get0_data(str), *raw_len));
+	ASN1_OCTET_STRING_free(str);
+    }
+    X509_ALGOR_get0(NULL, &ptype, &pval, alg);
+    T(ptype == V_ASN1_SEQUENCE);
+    p = ASN1_STRING_get0_data(pval);
+    T(seq = d2i_ASN1_SEQUENCE_ANY(NULL, &p, ASN1_STRING_length(pval)));
+    T(sk_ASN1_TYPE_num(seq) > 0);
+    nid = OBJ_obj2nid(sk_ASN1_TYPE_value(seq, 0)->value.object);
+    sk_ASN1_TYPE_pop_free(seq, ASN1_TYPE_free);
+    X509_PUBKEY_free(pub);
+    return nid;
+}
+
 static int test_sign(struct test_sign *t)
 {
     int ret = 0, err;
@@ -127,19 +184,18 @@ static int test_sign(struct test_sign *t)
     }
 
     /* Keygen. */
-    EVP_PKEY *pkey;
-    T(pkey = EVP_PKEY_new());
-    TE(EVP_PKEY_set_type(pkey, type));
-    EVP_PKEY_CTX *ctx;
-    T(ctx = EVP_PKEY_CTX_new(pkey, NULL));
-    T(EVP_PKEY_keygen_init(ctx));
-    T(EVP_PKEY_CTX_ctrl(ctx, type, -1, EVP_PKEY_CTRL_GOST_PARAMSET, t->nid, NULL));
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = keygen_ctx(algname);
+    if (provider) {
+	T(EVP_PKEY_CTX_ctrl_str(ctx, "paramset", t->paramset) > 0);
+    } else {
+	T(EVP_PKEY_CTX_ctrl(ctx, type, -1, EVP_PKEY_CTRL_GOST_PARAMSET, t->nid, NULL) > 0);
+    }
     EVP_PKEY *priv_key = NULL;
     err = EVP_PKEY_keygen(ctx, &priv_key);
     printf("\tEVP_PKEY_keygen:\t");
     print_test_result(err);
     EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
     if (err != 1)
 	return -1;
 
@@ -223,13 +279,8 @@ static int test_sign(struct test_sign *t)
     OPENSSL_free(kptr);
 
     /* Create another key using string interface. */
-    EVP_PKEY *key1;
-    T(key1 = EVP_PKEY_new());
-    T(EVP_PKEY_set_type_str(key1, algname, strlen(algname)));
-    EVP_PKEY_CTX *ctx1;
-    T(ctx1 = EVP_PKEY_CTX_new(key1, NULL));
-    T(EVP_PKEY_keygen_init(ctx1));
-    T(EVP_PKEY_CTX_ctrl_str(ctx1, "paramset", t->paramset));
+    EVP_PKEY_CTX *ctx1 = keygen_ctx(algname);
+    T(EVP_PKEY_CTX_ctrl_str(ctx1, "paramset", t->paramset) > 0);
     EVP_PKEY *key2 = NULL;
     err = EVP_PKEY_keygen(ctx1, &key2);
     printf("\tEVP_PKEY_*_str:\t\t");
@@ -237,15 +288,20 @@ static int test_sign(struct test_sign *t)
     ret |= !err;
 
     /* Check if key type and curve_name match expected values. */
-    int id = EVP_PKEY_id(key2);
-    err = id == type;
-    printf("\tEVP_PKEY_id (%d):\t", type);
+    int id = type, curve_name;
+    if (provider) {
+	err = EVP_PKEY_is_a(key2, algname);
+	printf("\tEVP_PKEY_is_a (%s):\t", algname);
+	curve_name = encoded_curve(key2, NULL, NULL);
+    } else {
+	id = EVP_PKEY_id(key2);
+	err = id == type;
+	printf("\tEVP_PKEY_id (%d):\t", type);
+	curve_name = EC_GROUP_get_curve_name(EC_KEY_get0_group(EVP_PKEY_get0(key2)));
+    }
     print_test_tf(err, id, "match", "mismatch");
     ret |= !err;
 
-    const EC_KEY *ec = EVP_PKEY_get0(key2);
-    const EC_GROUP *group = EC_KEY_get0_group(ec);
-    int curve_name = EC_GROUP_get_curve_name(group);
     err = curve_name == t->nid;
     printf("\tcurve_name (%d):\t", t->nid);
     print_test_tf(err, curve_name, "match", "mismatch");
@@ -265,18 +321,24 @@ static int test_sign(struct test_sign *t)
     print_test_tf(err, err, "differ (good)", "equal (error)");
     ret |= err != 1;
     EVP_PKEY_CTX_free(ctx1);
-    EVP_PKEY_free(key1);
 
     /* Extract public key in raw format.
      * Should contain X||Y in little endian.
     */
     size_t publen;
     unsigned char *pub;
-    err = EVP_PKEY_get_raw_public_key(priv_key, NULL, &publen);
-    T(pub = OPENSSL_zalloc(publen));
-    err &= EVP_PKEY_get_raw_public_key(priv_key, pub, &publen);
     printf("\tEVP_PKEY_get_raw_public_key:");
-    print_test_tf(err, err, "success", "failure");
+    if (provider) {
+	/* The provider does not export keys, take it from the encoded one */
+	encoded_curve(priv_key, &pub, &publen);
+	err = publen == len * 2;
+	printf(cCYAN "not supported" cNORM "\n");
+    } else {
+	err = EVP_PKEY_get_raw_public_key(priv_key, NULL, &publen);
+	T(pub = OPENSSL_zalloc(publen));
+	err &= EVP_PKEY_get_raw_public_key(priv_key, pub, &publen);
+	print_test_tf(err, err, "success", "failure");
+    }
     ret |= err != 1;
 
     unsigned char *pub2 = NULL;
@@ -301,15 +363,17 @@ static int test_sign(struct test_sign *t)
     /* Extract private key in raw format.
      * Should contain d on little endian form.
     */
-    size_t privlen;
-    unsigned char *priv;
-    err = EVP_PKEY_get_raw_private_key(priv_key, NULL, &privlen);
-    T(priv = OPENSSL_zalloc(privlen));
-    err &= EVP_PKEY_get_raw_private_key(priv_key, priv, &privlen);
-    printf("\tEVP_PKEY_get_raw_private_key:\t");
-    print_test_tf(err, err, "success", "failure");
-    OPENSSL_free(priv);
-    ret |= err != 1;
+    if (!provider) {
+	size_t privlen;
+	unsigned char *priv;
+	err = EVP_PKEY_get_raw_private_key(priv_key, NULL, &privlen);
+	T(priv = OPENSSL_zalloc(privlen));
+	err &= EVP_PKEY_get_raw_private_key(priv_key, priv, &privlen);
+	printf("\tEVP_PKEY_get_raw_private_key:\t");
+	print_test_tf(err, err, "success", "failure");
+	OPENSSL_free(priv);
+	ret |= err != 1;
+    }
 
     /*
      * Prepare for sign testing.
@@ -355,6 +419,7 @@ static int test_sign(struct test_sign *t)
     err = (err < 0) ? err : !err;
     printf("\tFalse positive test:\t");
     print_test_result(err);
+    ERR_clear_error();
     ret |= err != 1;
 
     EVP_PKEY_CTX_free(ctx);
@@ -371,6 +436,7 @@ int main(int argc, char **argv)
     int ret = 0;
 
     OPENSSL_add_all_algorithms_conf();
+    provider = OSSL_PROVIDER_available(NULL, "gostprov");
 
     struct test_sign *sp;
     for (sp = test_signs; sp->name; sp++)

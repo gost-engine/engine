@@ -17,10 +17,12 @@
 # include <openssl/x509.h>
 # include <openssl/ec.h>
 # include <openssl/asn1.h>
+# include "gost_visibility.h"
 # include "gost89.h"
 # include "gosthash.h"
 # include "gost_digest.h"
 # include "gost_cipher.h"
+# include "gost_tls12_additional_tlstree.h"
 
 /*
  * This definitions are added in the patch to OpenSSL 3.4.2 version to support
@@ -62,6 +64,8 @@ typedef struct R3410_ec {
 extern R3410_ec_params R3410_2001_paramset[],
     *R3410_2012_256_paramset, R3410_2012_512_paramset[];
 
+GOST_INTERNAL
+void init_cached_groups(void);
 void free_cached_groups(void);
 
 const char *get_gost_engine_param(int param);
@@ -73,6 +77,7 @@ void gost_param_free(void);
 # define param_ctrl_string "paramset"
 # define ukm_ctrl_string "ukmhex"
 # define vko_ctrl_string "vko"
+# define cipher_ctrl_string "cipher"
 # define EVP_PKEY_CTRL_GOST_PARAMSET (EVP_PKEY_ALG_CTRL+1)
 /* For GOST 28147 MAC */
 # define key_ctrl_string "key"
@@ -221,7 +226,7 @@ struct ossl_gost_cipher_ctx {
     unsigned char kdf_seed[8];
     unsigned char tag[8];
     gost_ctx cctx;
-    EVP_MD_CTX *omac_ctx;
+    gost_tlstree_cache tlstree;     /* TLSTREE keys of the CTR mode */
 };
 /* Structure to map parameter NID to S-block */
 struct gost_cipher_info {
@@ -260,9 +265,11 @@ int pkey_gost_decrypt(EVP_PKEY_CTX *pctx, unsigned char *key,
 /* From gost_ec_keyx.c */
 int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen);
 int fill_GOST_EC_params(EC_KEY *eckey, int nid);
-int gost_ec_keygen(EC_KEY *ec);
+/* |rand_libctx| has the generator of random numbers, NULL is the default one */
+int gost_ec_keygen(OSSL_LIB_CTX *rand_libctx, EC_KEY *ec);
 
-ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey);
+ECDSA_SIG *gost_ec_sign(OSSL_LIB_CTX *rand_libctx, const unsigned char *dgst,
+                        int dlen, EC_KEY *eckey);
 int gost_ec_verify(const unsigned char *dgst, int dgst_len,
                    ECDSA_SIG *sig, EC_KEY *ec);
 int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
@@ -284,12 +291,27 @@ CURVEDEF(id_tc26_gost_3410_2012_256_paramSetA)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetA)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetB)
 CURVEDEF(id_tc26_gost_3410_2012_512_paramSetC)
+/*
+ * order * q is infinity: 1 or 0, -1 if not computed here; built with the
+ * architecture-specific replacements of ecp_id_*.c (GOST_ECP_HW)
+ */
+GOST_INTERNAL
+int point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(const EC_GROUP *group,
+                                                          const EC_POINT *q, BN_CTX *ctx);
+GOST_INTERNAL
+int point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(const EC_GROUP *group,
+                                                          const EC_POINT *q, BN_CTX *ctx);
 
 /* VKO */
-int VKO_compute_key(unsigned char *shared_key,
+/* |libctx| is the library context of the provider, NULL for the engine */
+int VKO_compute_key(OSSL_LIB_CTX *libctx, unsigned char *shared_key,
                     const EC_POINT *pub_key, const EC_KEY *priv_key,
                     const unsigned char *ukm, const size_t ukm_size,
                     const int vko_dgst_nid);
+/* KEG algorithm, keyout expected to be 64 bytes */
+int gost_keg(OSSL_LIB_CTX *libctx, const unsigned char *ukm_source, int pkey_nid,
+             const EC_POINT *pub_key, const EC_KEY *priv_key,
+             unsigned char *keyout);
 
 /*============== miscellaneous functions============================= */
 /*
@@ -352,7 +374,8 @@ int internal_pub_encode_ec(X509_PUBKEY *pub, EC_KEY *ec, int key_type);
 int internal_gost2001_param_decode(EC_KEY *ec, const unsigned char **pder,
                                    int derlen);
 int internal_gost2001_param_encode(const EC_KEY *ec, unsigned char **pder);
-int internal_pkey_ec_cp_sign(EC_KEY *ec, int key_type, unsigned char *sig,
+int internal_pkey_ec_cp_sign(OSSL_LIB_CTX *rand_libctx, EC_KEY *ec,
+                             int key_type, unsigned char *sig,
                              size_t *siglen, const unsigned char *tbs,
                              size_t tbs_len);
 int internal_pkey_ec_cp_verify(EC_KEY *ec, const unsigned char *sig,

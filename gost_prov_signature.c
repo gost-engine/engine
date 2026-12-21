@@ -352,7 +352,8 @@ static int signature_digest_sign_final(void *vctx, unsigned char *sig,
         return 0;
 
     *siglen = sigsize;
-    return internal_pkey_ec_cp_sign(ctx->key_data->ec, ctx->key_data->type, sig,
+    return internal_pkey_ec_cp_sign(ctx->provctx->rand_libctx,
+                                    ctx->key_data->ec, ctx->key_data->type, sig,
                                     siglen, digest, dlen);
 }
 
@@ -465,7 +466,8 @@ static int signature_sign(void *vctx, unsigned char *sig, size_t *siglen,
     }
 
     *siglen = sigsize;
-    return internal_pkey_ec_cp_sign(ctx->key_data->ec, ctx->key_data->type, sig,
+    return internal_pkey_ec_cp_sign(ctx->provctx->rand_libctx,
+                                    ctx->key_data->ec, ctx->key_data->type, sig,
                                     siglen, tbs, tbslen);
 }
 
@@ -545,6 +547,30 @@ const OSSL_ALGORITHM GOST_prov_signature[] = {
         ":" OID_id_tc26_signwithdigest_gost3410_2012_512,
         NULL,
         id_signature_functions
+    },
+    {
+        ALG_NAME_GOST_MAC,
+        NULL,
+        id_Gost28147_89_mac_signature_mac_functions,
+        "gost mac with sign interface"
+    },
+    {
+        ALG_NAME_GOST12_MAC,
+        NULL,
+        id_Gost28147_89_mac_12_signature_mac_functions,
+        "gost 12 mac with sign interface"
+    },
+    {
+        ALG_NAME_MAGMA_MAC,
+        NULL,
+        id_magma_omac_mac_signature_mac_functions,
+        "magma mac with sign interface"
+    },
+    {
+        ALG_NAME_KUZNYECHIK_MAC,
+        NULL,
+        id_grasshopper_omac_mac_signature_mac_functions,
+        "kuznyechik mac with sign interface"
     },
     { NULL, NULL, NULL }
 };

@@ -200,7 +200,7 @@ Provider mode for RFC 9337/9548 requires the libcrypto patch
 `patches/pkcs12/openssl-pkcs12-provider-pbe-${MAJOR}.${MINOR}.patch` —
 without it, `openssl pkcs12 -export` under `provider.cnf` fails
 with `cipher has no object identifier`. Per-version variants ship
-for OpenSSL 3.4, 3.6, and 4.0.
+for OpenSSL 3.4, 3.5, 3.6, and 4.0.
 
 Per-hunk description and step-by-step apply instructions live in
 [`patches/pkcs12/README.md`](patches/pkcs12/README.md).

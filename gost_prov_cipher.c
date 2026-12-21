@@ -55,43 +55,13 @@ the provider for encryption/decryption operations. ."
  * exists yet; the literal "cipher-with-mac" string is the shared contract
  * between the libcrypto patch and this provider.
  *
- * ============================================================
- * INACTIVE — does NOT enable provider-only OMAC end-to-end.
- * ============================================================
- *
- * What this hunk does: makes the OMAC ciphers correctly advertise
- * `cipher-with-mac=1` and answer the `tlsaadpad` GET with the right
- * MAC tag length, so the PKCS12 trailing-tag flow in
- * crypto/pkcs12/p12_decr.c CAN find them.
- *
- * Why it still doesn't work end-to-end: gost2015_acpkm_omac_init in
- * gost_gost2015.c:158 calls two engine-API-only legacy entry points —
- *
- *     EVP_get_digestbynid(NID_kuznyechik_mac)   // returns NULL
- *     EVP_PKEY_new_mac_key(NID_kuznyechik_mac,  // returns NULL
- *                          NULL, key, keylen)
- *
- * In provider-only mode (every container in the dev matrix when
- * loaded via gost-provider.cnf — including 3.4/3.6, not just 4.0)
- * `kuznyechik-mac` and `magma-mac` are registered as EVP_MAC
- * (gost_prov_mac.c:343 grasshopper_omac_mac_functions, and the
- * magma counterpart). The provider does NOT legacy-register them
- * via EVP_add_digest, so EVP_get_digestbynid returns NULL and
- * gost2015_acpkm_omac_init bails before any of this OMAC param
- * advertisement is exercised.
- *
- * To activate this hunk: refactor gost2015_acpkm_omac_init to use
- *   EVP_MAC_fetch(libctx, "kuznyechik-mac" / "magma-mac", propq)
- *   EVP_MAC_CTX_new + EVP_MAC_init + EVP_MAC_update + EVP_MAC_final
- * Then propagate EVP_MAC_CTX *omac_ctx through the call chain in
- * gost_grasshopper_cipher.c (the *_omac_set_priv_key / *_omac_init
- * entry points) and gost_crypt.c (the magma-omac counterpart). The
- * legacy EVP_MD * / EVP_PKEY * pair currently held in the cipher
- * context becomes a single EVP_MAC_CTX *.
- *
- * Until that refactor lands, OMAC support via the provider is out
- * of plan scope; the hunk stays as architectural readiness so the
- * libcrypto-side patches don't bit-rot.
+ * The OMAC ciphers themselves work through the provider: their MAC is
+ * computed by the cipher (gost_gost2015_omac.h), not through a legacy
+ * digest or MAC key. What PKCS#12 still needs from libcrypto is the tag
+ * length: PKCS12_pbe_crypt_ex reads it from the int that
+ * EVP_CTRL_AEAD_TLS1_AAD writes through its pointer, while for a provider
+ * cipher that ctrl only returns it (the "tlsaadpad" parameter below), so
+ * the length has to be taken from the return value there.
  */
 #ifndef OSSL_CIPHER_PARAM_CIPHER_WITH_MAC
 # define OSSL_CIPHER_PARAM_CIPHER_WITH_MAC "cipher-with-mac"
@@ -118,6 +88,13 @@ struct gost_prov_crypt_ctx_st {
     GOST_cipher *cipher;
     /* The context for the GOST_cipher functions */
     GOST_cipher_ctx *cctx;
+    /*
+     * TLS MAC extracted from the tail of decrypted records, it is
+     * requested by libssl through OSSL_CIPHER_PARAM_TLS_MAC (octet_ptr).
+     * The size is set by libssl via OSSL_CIPHER_PARAM_TLS_MAC_SIZE.
+     */
+    unsigned char *tls_mac;
+    size_t tls_mac_size;
 };
 typedef struct gost_prov_crypt_ctx_st GOST_CTX;
 
@@ -147,6 +124,7 @@ static void cipher_freectx(void *vgctx)
     if (gctx == NULL)
         return;
     GOST_cipher_ctx_free(gctx->cctx);
+    OPENSSL_clear_free(gctx->tls_mac, gctx->tls_mac_size);
     OPENSSL_free(gctx);
 }
 
@@ -159,8 +137,11 @@ static GOST_CTX *cipher_newctx(void *provctx, GOST_cipher *cipher)
         gctx->cipher = cipher;
         if ((gctx->cctx = GOST_cipher_ctx_new()) == NULL) {
             cipher_freectx(gctx);
-            gctx = NULL;
+            return NULL;
         }
+        GOST_cipher_ctx_set_libctx(gctx->cctx, ((PROV_CTX *)provctx)->libctx);
+        GOST_cipher_ctx_set_rand_libctx(gctx->cctx,
+                                        ((PROV_CTX *)provctx)->rand_libctx);
     }
     return gctx;
 }
@@ -175,6 +156,77 @@ static void *cipher_dupctx(void *vsrc)
         dst = NULL;
     }
     return dst;
+}
+
+/*
+ * The AlgorithmIdentifier parameters (DER) of a cipher, under the name of
+ * OpenSSL before 3.4 and the current one; libcrypto passes both.
+ */
+#define GOST_PARAM_ALG_ID_OLD "alg_id_param"
+#define GOST_PARAM_ALG_ID "algorithm-id-params"
+
+/*
+ * The unprotected attributes of a CMS message, DER encoded one after another.
+ * The MAC of CTR-ACPKM-OMAC is one of them, R 1323565.1.025-2019 5.1.2.
+ */
+#ifndef OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED
+# define OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED "unprotected"
+#endif
+
+static int cipher_get_unprotected(GOST_CTX *gctx, OSSL_PARAM *p)
+{
+    STACK_OF(X509_ATTRIBUTE) *attrs = sk_X509_ATTRIBUTE_new_null();
+    unsigned char *der = NULL;
+    int len, ret = 0;
+
+    /* The MAC is the only one that is added */
+    if (attrs != NULL
+        && GOST_cipher_ctx_ctrl(gctx->cctx, EVP_CTRL_PROCESS_UNPROTECTED, 1,
+                                attrs) > 0
+        && sk_X509_ATTRIBUTE_num(attrs) == 1
+        && (len = i2d_X509_ATTRIBUTE(sk_X509_ATTRIBUTE_value(attrs, 0),
+                                     &der)) > 0)
+        ret = OSSL_PARAM_set_octet_string(p, der, (size_t)len);
+    OPENSSL_free(der);
+    sk_X509_ATTRIBUTE_pop_free(attrs, X509_ATTRIBUTE_free);
+    return ret;
+}
+
+static int cipher_set_unprotected(GOST_CTX *gctx, const OSSL_PARAM *p)
+{
+    STACK_OF(X509_ATTRIBUTE) *attrs = NULL;
+    const void *data = NULL;
+    const unsigned char *der, *end;
+    size_t len = 0;
+    int ret = 0;
+
+    if (!OSSL_PARAM_get_octet_string_ptr(p, &data, &len)
+        || (attrs = sk_X509_ATTRIBUTE_new_null()) == NULL)
+        return 0;
+    /* |data| is NULL if there are none */
+    der = data;
+    end = len != 0 ? der + len : der;
+    while (der != end) {
+        X509_ATTRIBUTE *attr = d2i_X509_ATTRIBUTE(NULL, &der,
+                                                  (long)(end - der));
+
+        if (attr == NULL || !sk_X509_ATTRIBUTE_push(attrs, attr)) {
+            X509_ATTRIBUTE_free(attr);
+            goto err;
+        }
+    }
+    ret = GOST_cipher_ctx_ctrl(gctx->cctx, EVP_CTRL_PROCESS_UNPROTECTED, 0,
+                               attrs) > 0;
+ err:
+    sk_X509_ATTRIBUTE_pop_free(attrs, X509_ATTRIBUTE_free);
+    return ret;
+}
+
+/* Ciphers whose AlgorithmIdentifier parameters are not just the IV */
+static int cipher_has_custom_asn1(const GOST_cipher *c)
+{
+    return GOST_cipher_set_asn1_parameters_fn(c) != NULL
+        || GOST_cipher_get_asn1_parameters_fn(c) != NULL;
 }
 
 static int cipher_get_params(const GOST_cipher *c, OSSL_PARAM params[])
@@ -194,14 +246,7 @@ static int cipher_get_params(const GOST_cipher *c, OSSL_PARAM params[])
         || ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_AEAD)) != NULL
             && (c == &magma_mgm_cipher || c == &grasshopper_mgm_cipher)
             && !OSSL_PARAM_set_int(p, 1))
-        /*
-         * INACTIVE (Phase 16h) — see header comment near
-         * OSSL_CIPHER_PARAM_CIPHER_WITH_MAC #define. This advertisement
-         * is correct architecturally, but provider-only OMAC export
-         * still fails earlier in gost2015_acpkm_omac_init due to legacy
-         * EVP_get_digestbynid / EVP_PKEY_new_mac_key returning NULL.
-         * Activates only after the EVP_MAC_fetch refactor lands.
-         */
+        /* Phase 16h, see the comment at OSSL_CIPHER_PARAM_CIPHER_WITH_MAC */
         || ((p = OSSL_PARAM_locate(params,
                 OSSL_CIPHER_PARAM_CIPHER_WITH_MAC)) != NULL
             && (c == &magma_ctr_acpkm_omac_cipher
@@ -224,23 +269,31 @@ static int cipher_get_ctx_params(void *vgctx, OSSL_PARAM params[])
      * whose AI parameters are just the IV, leave the param untouched so
      * the libcrypto fall-through (default mode-based handling) takes over.
      */
-    if ((p = OSSL_PARAM_locate(params, "alg_id_param")) != NULL
-        && GOST_cipher_set_asn1_parameters_fn(gctx->cipher) != NULL) {
-        ASN1_TYPE *algidparam = NULL;
-        unsigned char *der = NULL;
-        int derlen = 0;
-        int ret;
+    if (GOST_cipher_set_asn1_parameters_fn(gctx->cipher) != NULL) {
+        static const char *const names[2] = {
+            GOST_PARAM_ALG_ID_OLD, GOST_PARAM_ALG_ID
+        };
+        int i;
 
-        ret = (algidparam = ASN1_TYPE_new()) != NULL
-            && GOST_cipher_set_asn1_parameters_fn(gctx->cipher)(gctx->cctx,
-                                                                algidparam) > 0
-            && (derlen = i2d_ASN1_TYPE(algidparam, &der)) >= 0
-            && OSSL_PARAM_set_octet_string(p, der, (size_t)derlen);
+        for (i = 0; i < 2; i++) {
+            ASN1_TYPE *algidparam = NULL;
+            unsigned char *der = NULL;
+            int derlen = 0;
+            int ret;
 
-        OPENSSL_free(der);
-        ASN1_TYPE_free(algidparam);
-        if (!ret)
-            return 0;
+            if ((p = OSSL_PARAM_locate(params, names[i])) == NULL)
+                continue;
+            ret = (algidparam = ASN1_TYPE_new()) != NULL
+                && GOST_cipher_set_asn1_parameters_fn(gctx->cipher)(gctx->cctx,
+                                                                    algidparam) > 0
+                && (derlen = i2d_ASN1_TYPE(algidparam, &der)) >= 0
+                && OSSL_PARAM_set_octet_string(p, der, (size_t)derlen);
+
+            OPENSSL_free(der);
+            ASN1_TYPE_free(algidparam);
+            if (!ret)
+                return 0;
+        }
     }
     if ((p = OSSL_PARAM_locate(params, "updated-iv")) != NULL) {
         const void *iv = GOST_cipher_ctx_iv(gctx->cctx);
@@ -261,20 +314,11 @@ static int cipher_get_ctx_params(void *vgctx, OSSL_PARAM params[])
     }
     /*
      * Phase 16h: report OMAC tag length on the "tlsaadpad" GET issued by
-     * libcrypto's EVP_CTRL_AEAD_TLS1_AAD translation in evp_enc.c. The
-     * patched p12_decr.c picks up this value as the trailing-MAC length
-     * via the `if (mac_len == 0) mac_len = rc;` fallback. Mirrors the
-     * engine-side `EVP_CTRL_AEAD_TLS1_AAD arg=0` overload (writes
-     * MAC_MAX_SIZE into the int* and returns it).
-     *
-     * INACTIVE — this getter answers correctly, but provider-only OMAC
-     * export never reaches PKCS12_pbe_crypt_ex's trailing-tag branch:
-     * gost2015_acpkm_omac_init (gost_gost2015.c:158) bails earlier in
-     * EVP_CipherInit_ex because EVP_get_digestbynid(NID_kuznyechik_mac)
-     * returns NULL on provider-only OpenSSL (kuznyechik-mac is an
-     * EVP_MAC, gost_prov_mac.c:343, not a legacy MD). Refactor the
-     * OMAC init to EVP_MAC_fetch + EVP_MAC_CTX_new before relying on
-     * this hunk. See header comment near OSSL_CIPHER_PARAM_CIPHER_WITH_MAC.
+     * libcrypto's EVP_CTRL_AEAD_TLS1_AAD translation in evp_enc.c, which
+     * returns it as the result of the ctrl. Mirrors the engine-side
+     * `EVP_CTRL_AEAD_TLS1_AAD arg=0` overload (writes MAC_MAX_SIZE into
+     * the int* and returns it). See the comment at
+     * OSSL_CIPHER_PARAM_CIPHER_WITH_MAC.
      */
     if ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD))
             != NULL) {
@@ -314,6 +358,18 @@ static int cipher_get_ctx_params(void *vgctx, OSSL_PARAM params[])
         if (!OSSL_PARAM_set_int(p, nid))
             return 0;
     }
+    if ((p = OSSL_PARAM_locate(params,
+                               OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED)) != NULL
+        && !cipher_get_unprotected(gctx, p))
+        return 0;
+    if ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_TLS_MAC)) != NULL) {
+        /*
+         * libssl reads the MAC extracted from the decrypted record tail
+         * (see cipher_update) through the octet_ptr parameter.
+         */
+        if (!OSSL_PARAM_set_octet_ptr(p, gctx->tls_mac, gctx->tls_mac_size))
+            return 0;
+    }
     return 1;
 }
 
@@ -322,7 +378,9 @@ static int cipher_set_ctx_params(void *vgctx, const OSSL_PARAM params[])
     GOST_CTX *gctx = vgctx;
     const OSSL_PARAM *p;
 
-    if ((p = OSSL_PARAM_locate_const(params, "alg_id_param")) != NULL) {
+    /* the same data under both names: decoded once */
+    if ((p = OSSL_PARAM_locate_const(params, GOST_PARAM_ALG_ID)) != NULL
+        || (p = OSSL_PARAM_locate_const(params, GOST_PARAM_ALG_ID_OLD)) != NULL) {
         ASN1_TYPE *algidparam = NULL;
         const unsigned char *der = NULL;
         size_t derlen = 0;
@@ -367,6 +425,10 @@ static int cipher_set_ctx_params(void *vgctx, const OSSL_PARAM params[])
                                     (int)taglen, tag) <= 0)
             return 0;
     }
+    if ((p = OSSL_PARAM_locate_const(params,
+                                     OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED)) != NULL
+        && !cipher_set_unprotected(gctx, p))
+        return 0;
     if ((p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_TLSTREE)) != NULL) {
         const void *val = NULL;
         size_t arg = 0;
@@ -382,6 +444,22 @@ static int cipher_set_ctx_params(void *vgctx, const OSSL_PARAM params[])
             || GOST_cipher_ctx_ctrl(gctx->cctx, EVP_CTRL_SET_TLSTREE_PARAMS,
                                     (int)arg, (void *)val) <= 0)
             return 0;
+    }
+    if ((p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_TLS_MAC_SIZE)) != NULL) {
+        size_t mac_size = 0;
+        if (!OSSL_PARAM_get_size_t(p, &mac_size))
+            return 0;
+        if (mac_size > EVP_MAX_MD_SIZE)
+            return 0;
+        OPENSSL_clear_free(gctx->tls_mac, gctx->tls_mac_size);
+        gctx->tls_mac = NULL;
+        gctx->tls_mac_size = 0;
+        if (mac_size != 0) {
+            gctx->tls_mac = OPENSSL_malloc(mac_size);
+            if (gctx->tls_mac == NULL)
+                return 0;
+            gctx->tls_mac_size = mac_size;
+        }
     }
     return 1;
 }
@@ -422,8 +500,26 @@ static int cipher_update(void *vgctx,
     int int_outl = outl != NULL ? *outl : 0;
     int res = GOST_CipherUpdate(gctx->cctx, out, &int_outl, in, (int)inl);
 
-    if (res > 0 && outl != NULL)
-        *outl = (size_t)int_outl;
+    if (res > 0) {
+        /*
+         * In TLS the MAC is encrypted together with the data, libssl
+         * expects the provider to cut the MAC off the tail of the
+         * decrypted record and to hand it over later through the
+         * OSSL_CIPHER_PARAM_TLS_MAC (octet_ptr) parameter. This works
+         * only for stream ciphers which don't buffer data internally,
+         * i.e. all GOST TLS 1.2 suites.
+         */
+        if (!GOST_cipher_ctx_encrypting(gctx->cctx)
+            && gctx->tls_mac_size > 0) {
+            if (out == NULL || int_outl < 0
+                || (size_t)int_outl < gctx->tls_mac_size)
+                return 0;
+            int_outl -= (int)gctx->tls_mac_size;
+            memcpy(gctx->tls_mac, out + int_outl, gctx->tls_mac_size);
+        }
+        if (outl != NULL)
+            *outl = (size_t)int_outl;
+    }
     return res > 0;
 }
 
@@ -437,6 +533,76 @@ static int cipher_final(void *vgctx,
     if (res > 0 && outl != NULL)
         *outl = (size_t)int_outl;
     return res > 0;
+}
+
+/*
+ * The parameters of cipher_get_ctx_params() and cipher_set_ctx_params().
+ * The AlgorithmIdentifier parameters are listed only for the ciphers with
+ * their own (cipher_has_custom_asn1()): libcrypto takes that as
+ * EVP_CIPH_FLAG_CUSTOM_ASN1 and passes the parameters to the provider
+ * (EVP_CIPHER_asn1_to_param(), EVP_CIPHER_param_to_asn1(), CMS); for the
+ * other ciphers it encodes the IV itself.
+ */
+#define GOST_CIPHER_GETTABLE_CTX_PARAMS                                 \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_BLOCK_SIZE, NULL),              \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_IVLEN, NULL),                   \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_KEYLEN, NULL),                  \
+    OSSL_PARAM_uint(OSSL_CIPHER_PARAM_MODE, NULL),                      \
+    OSSL_PARAM_int(OSSL_CIPHER_PARAM_AEAD, NULL),                       \
+    OSSL_PARAM_int(OSSL_CIPHER_PARAM_CIPHER_WITH_MAC, NULL),            \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_UPDATED_IV, NULL, 0),     \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, NULL, 0),       \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD, NULL),       \
+    OSSL_PARAM_int("pbe-prf-nid", NULL),                                \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED, NULL, 0), \
+    OSSL_PARAM_octet_ptr(OSSL_CIPHER_PARAM_TLS_MAC, NULL, 0)
+
+#define GOST_CIPHER_SETTABLE_CTX_PARAMS                                 \
+    OSSL_PARAM_uint(OSSL_CIPHER_PARAM_PADDING, NULL),                   \
+    OSSL_PARAM_size_t("key-mesh", NULL),                                \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_IVLEN, NULL),                   \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, NULL, 0),       \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLSTREE, NULL, 0),        \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLSTREE_MODE, NULL, 0),   \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED, NULL, 0), \
+    OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_TLS_MAC_SIZE, NULL)
+
+#define GOST_CIPHER_ALG_ID_PARAMS                                       \
+    OSSL_PARAM_octet_string(GOST_PARAM_ALG_ID, NULL, 0),                \
+    OSSL_PARAM_octet_string(GOST_PARAM_ALG_ID_OLD, NULL, 0)
+
+static const OSSL_PARAM cipher_gettable_ctx_params_iv[] = {
+    GOST_CIPHER_GETTABLE_CTX_PARAMS,
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM cipher_gettable_ctx_params_asn1[] = {
+    GOST_CIPHER_GETTABLE_CTX_PARAMS,
+    GOST_CIPHER_ALG_ID_PARAMS,
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM cipher_settable_ctx_params_iv[] = {
+    GOST_CIPHER_SETTABLE_CTX_PARAMS,
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM cipher_settable_ctx_params_asn1[] = {
+    GOST_CIPHER_SETTABLE_CTX_PARAMS,
+    GOST_CIPHER_ALG_ID_PARAMS,
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM *cipher_gettable_ctx_params(const GOST_cipher *c)
+{
+    return cipher_has_custom_asn1(c) ? cipher_gettable_ctx_params_asn1
+        : cipher_gettable_ctx_params_iv;
+}
+
+static const OSSL_PARAM *cipher_settable_ctx_params(const GOST_cipher *c)
+{
+    return cipher_has_custom_asn1(c) ? cipher_settable_ctx_params_asn1
+        : cipher_settable_ctx_params_iv;
 }
 
 /*
@@ -456,6 +622,20 @@ typedef void (*fptr_t)(void);
     {                                                                   \
         return cipher_newctx(provctx, &name);                           \
     }                                                                   \
+    static OSSL_FUNC_cipher_gettable_ctx_params_fn                      \
+        name##_gettable_ctx_params;                                     \
+    static const OSSL_PARAM *name##_gettable_ctx_params(void *cctx,     \
+                                                       void *provctx)  \
+    {                                                                   \
+        return cipher_gettable_ctx_params(&name);                       \
+    }                                                                   \
+    static OSSL_FUNC_cipher_settable_ctx_params_fn                      \
+        name##_settable_ctx_params;                                     \
+    static const OSSL_PARAM *name##_settable_ctx_params(void *cctx,     \
+                                                       void *provctx)  \
+    {                                                                   \
+        return cipher_settable_ctx_params(&name);                       \
+    }                                                                   \
     static const OSSL_DISPATCH name##_functions[] = {                   \
         { OSSL_FUNC_CIPHER_GET_PARAMS, (fptr_t)name##_get_params },     \
         { OSSL_FUNC_CIPHER_NEWCTX, (fptr_t)name##_newctx },             \
@@ -463,6 +643,10 @@ typedef void (*fptr_t)(void);
         { OSSL_FUNC_CIPHER_FREECTX, (fptr_t)cipher_freectx },           \
         { OSSL_FUNC_CIPHER_GET_CTX_PARAMS, (fptr_t)cipher_get_ctx_params }, \
         { OSSL_FUNC_CIPHER_SET_CTX_PARAMS, (fptr_t)cipher_set_ctx_params }, \
+        { OSSL_FUNC_CIPHER_GETTABLE_CTX_PARAMS,                         \
+          (fptr_t)name##_gettable_ctx_params },                         \
+        { OSSL_FUNC_CIPHER_SETTABLE_CTX_PARAMS,                         \
+          (fptr_t)name##_settable_ctx_params },                         \
         { OSSL_FUNC_CIPHER_ENCRYPT_INIT, (fptr_t)cipher_encrypt_init }, \
         { OSSL_FUNC_CIPHER_DECRYPT_INIT, (fptr_t)cipher_decrypt_init }, \
         { OSSL_FUNC_CIPHER_UPDATE, (fptr_t)cipher_update },             \
@@ -479,6 +663,7 @@ MAKE_FUNCTIONS(grasshopper_cbc_cipher);
 MAKE_FUNCTIONS(grasshopper_cfb_cipher);
 MAKE_FUNCTIONS(grasshopper_ofb_cipher);
 MAKE_FUNCTIONS(grasshopper_ctr_cipher);
+MAKE_FUNCTIONS(magma_ecb_cipher);
 MAKE_FUNCTIONS(magma_cbc_cipher);
 MAKE_FUNCTIONS(magma_ctr_cipher);
 MAKE_FUNCTIONS(magma_ctr_acpkm_cipher);
@@ -500,6 +685,7 @@ const OSSL_ALGORITHM GOST_prov_ciphers[] = {
     { SN_grasshopper_cfb, NULL, grasshopper_cfb_cipher_functions },
     { SN_grasshopper_ofb, NULL, grasshopper_ofb_cipher_functions },
     { SN_grasshopper_ctr, NULL, grasshopper_ctr_cipher_functions },
+    { SN_magma_ecb, NULL, magma_ecb_cipher_functions },
     { SN_magma_cbc, NULL, magma_cbc_cipher_functions },
     { SN_magma_ctr, NULL, magma_ctr_cipher_functions },
     { SN_magma_ctr_acpkm ":1.2.643.7.1.1.5.1.1", NULL,

@@ -7,11 +7,16 @@
  *          Requires OpenSSL 1.0.0+ for compilation                   *
  **********************************************************************/
 #include "gost_lcl.h"
+#include "gost_ecp_hw.h"
+#include "gost_ec_modinv.h"
+#include <stdlib.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
 #include "e_gost_err.h"
+#include "gost_fetch.h"
 #ifdef DEBUG_SIGN
 extern
 void dump_signature(const char *message, const unsigned char *buffer,
@@ -58,25 +63,99 @@ static R3410_ec_params *gost_nid2params(int nid)
     return NULL;
 }
 
+/*
+ * Caches of the EC code: the groups of the parameter sets (params->group,
+ * built by fill_GOST_EC_params()) and the public keys that passed the
+ * subgroup check (below gost_ec_pub_key_subgroup_check()).
+ *
+ * They are shared by every engine and provider instance in the process
+ * (several library contexts can load the provider, each is torn down on
+ * its own), so their lock is not owned by any of them: it is created once
+ * on first use and lives, with the groups, until the library is unloaded
+ * (atexit() handlers of a shared library run when it is unloaded, at exit
+ * if it never is). Freeing them in a teardown would free them under
+ * another instance. A cached group is not changed after it is published,
+ * so the keys copy it concurrently. Without the lock (allocation failure)
+ * nothing is cached.
+ */
+static CRYPTO_RWLOCK *gost_ec_cache_lock;
+static CRYPTO_ONCE gost_ec_cache_once = CRYPTO_ONCE_STATIC_INIT;
+
+static void gost_ec_groups_free(R3410_ec_params *params)
+{
+    for (; params->nid != NID_undef; params++) {
+        EC_GROUP_free(params->group);
+        params->group = NULL;
+    }
+}
+
+/*
+ * Library unload or process exit. Engine and provider teardowns at exit
+ * (OPENSSL_cleanup() was registered earlier, so it runs later) find no
+ * lock and do nothing.
+ */
+static void gost_ec_cache_free(void)
+{
+    CRYPTO_RWLOCK *lock = gost_ec_cache_lock;
+
+    gost_ec_cache_lock = NULL;
+    gost_ec_groups_free(R3410_2012_512_paramset);
+    gost_ec_groups_free(R3410_2001_paramset);
+    CRYPTO_THREAD_lock_free(lock);
+}
+
+static void gost_ec_cache_lock_new(void)
+{
+    gost_ec_cache_lock = CRYPTO_THREAD_lock_new();
+    /* if the handler cannot be registered, the caches are never freed */
+    if (gost_ec_cache_lock != NULL)
+        (void)atexit(gost_ec_cache_free);
+}
+
+static CRYPTO_RWLOCK *gost_ec_cache_get_lock(void)
+{
+    if (!CRYPTO_THREAD_run_once(&gost_ec_cache_once, gost_ec_cache_lock_new))
+        return NULL;
+    return gost_ec_cache_lock;
+}
+
+/* Engine bind, provider init: create the lock before the first use */
+void init_cached_groups(void)
+{
+    (void)gost_ec_cache_get_lock();
+}
+
+static void subgroup_cache_clear(void);
+
+/*
+ * Engine destroy, provider teardown: forget the checked keys (NIDs of a
+ * new instance need not be the old ones), keep the lock and the groups
+ * (their NIDs are those of libcrypto)
+ */
 void free_cached_groups()
 {
-    R3410_ec_params *params;
+    subgroup_cache_clear();
+}
 
-    /* Search nid in 2012 paramset */
-    params = R3410_2012_512_paramset;
-    while (params->nid != NID_undef) {
-	EC_GROUP_free(params->group);
-	params->group = NULL;
-        params++;
-    }
+/*
+ * Set the group of eckey to grp named nid. The cached group is named by
+ * its parameter set, the 256-bit tc26 sets B-D share it with CryptoPro
+ * A-C: for them the key gets a renamed copy, the cached group is not
+ * changed.
+ */
+static int gost_ec_key_set_group(EC_KEY *eckey, const EC_GROUP *grp, int nid)
+{
+    EC_GROUP *named;
+    int ok;
 
-    /* Search nid in 2001 paramset */
-    params = R3410_2001_paramset;
-    while (params->nid != NID_undef) {
-	EC_GROUP_free(params->group);
-	params->group = NULL;
-        params++;
-    }
+    if (EC_GROUP_get_curve_name(grp) == nid)
+        return EC_KEY_set_group(eckey, grp);
+    if ((named = EC_GROUP_dup(grp)) == NULL)
+        return 0;
+    EC_GROUP_set_curve_name(named, nid);
+    ok = EC_KEY_set_group(eckey, named);
+    EC_GROUP_free(named);
+    return ok;
 }
 
 /*
@@ -90,6 +169,7 @@ void free_cached_groups()
 int fill_GOST_EC_params(EC_KEY *eckey, int nid)
 {
     R3410_ec_params *params = gost_nid2params(nid);
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
     EC_GROUP *grp = NULL;
     EC_POINT *P = NULL;
     BIGNUM *p = NULL, *q = NULL, *a = NULL, *b = NULL, *x = NULL, *y =
@@ -102,13 +182,18 @@ int fill_GOST_EC_params(EC_KEY *eckey, int nid)
         return 0;
     }
 
-    if (params->group) {
-        EC_GROUP_set_curve_name(params->group, nid);
-        if (!EC_KEY_set_group(eckey, params->group)) {
-            GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
-            goto end;
+    /* the cached group, copied under the lock */
+    if (lock != NULL && CRYPTO_THREAD_read_lock(lock)) {
+        int found = params->group != NULL;
+
+        if (found)
+            ok = gost_ec_key_set_group(eckey, params->group, nid);
+        CRYPTO_THREAD_unlock(lock);
+        if (found) {
+            if (!ok)
+                GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
+            return ok;
         }
-        return 1;
     }
 
     if (!(ctx = BN_CTX_new())) {
@@ -161,25 +246,48 @@ int fill_GOST_EC_params(EC_KEY *eckey, int nid)
         GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
         goto end;
     }
-    EC_GROUP_set_curve_name(grp, nid);
-    params->group = grp;
-    if (!EC_KEY_set_group(eckey, grp)) {
-        GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
-        goto end;
+    EC_GROUP_set_curve_name(grp, params->nid);
+
+    /*
+     * Publish the group unless another thread did meanwhile; set the key
+     * from the published one under the lock. Without the lock the group
+     * is only used for this key.
+     */
+    if (lock != NULL && CRYPTO_THREAD_write_lock(lock)) {
+        if (params->group == NULL) {
+            params->group = grp;
+            grp = NULL;
+        }
+        ok = gost_ec_key_set_group(eckey, params->group, nid);
+        CRYPTO_THREAD_unlock(lock);
+    } else {
+        ok = gost_ec_key_set_group(eckey, grp, nid);
     }
-    ok = 1;
+    if (!ok)
+        GOSTerr(GOST_F_FILL_GOST_EC_PARAMS, ERR_R_INTERNAL_ERROR);
  end:
     EC_POINT_free(P);
+    EC_GROUP_free(grp);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
     return ok;
+}
+
+const char *gost_ecp_hw(void)
+{
+#if defined(GOST_ECP_HW) && defined(GOST_HW_X86_64)
+    return gost_ecp_hw_x86_64();
+#else
+    return NULL;
+#endif
 }
 
 /*
  * Computes gost_ec signature as ECDSA_SIG structure
  *
  */
-ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
+ECDSA_SIG *gost_ec_sign(OSSL_LIB_CTX *rand_libctx, const unsigned char *dgst,
+                        int dlen, EC_KEY *eckey)
 {
     ECDSA_SIG *newsig = NULL, *ret = NULL;
     BIGNUM *md = NULL;
@@ -196,7 +304,7 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 
     OPENSSL_assert(dgst != NULL && eckey != NULL);
 
-    if (!(ctx = BN_CTX_secure_new())) {
+    if (!(ctx = BN_CTX_secure_new_ex(gost_rand_libctx(rand_libctx)))) {
         GOSTerr(GOST_F_GOST_EC_SIGN, ERR_R_MALLOC_FAILURE);
         return NULL;
     }
@@ -248,7 +356,7 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
 
     do {
         do {
-            if (!BN_rand_range(k, order)) {
+            if (!BN_priv_rand_range_ex(k, order, 0, ctx)) {
                 GOSTerr(GOST_F_GOST_EC_SIGN, GOST_R_RNG_ERROR);
                 goto err;
             }
@@ -303,9 +411,12 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
         goto err;
     }
     ECDSA_SIG_set0(newsig, new_r, new_s);
+    new_r = new_s = NULL;
 
     ret = newsig;
  err:
+    BN_free(new_r);
+    BN_free(new_s);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
     if (C)
@@ -316,6 +427,87 @@ ECDSA_SIG *gost_ec_sign(const unsigned char *dgst, int dlen, EC_KEY *eckey)
         ECDSA_SIG_free(newsig);
     }
     return ret;
+}
+
+/*
+ * Public keys that passed the subgroup check below: it is done when a key
+ * is decoded and again on every verification, and its result depends only
+ * on the curve and the point. Entries are replaced in turn; a key not found
+ * is checked again. Only public data is kept.
+ *
+ * Protected by the lock of the EC caches (see free_cached_groups()); a
+ * teardown only empties it.
+ */
+#define SUBGROUP_CACHE_SIZE 16
+static struct {
+    int nid;
+    size_t len;
+    unsigned char pt[1 + 2 * 64];
+} subgroup_cache[SUBGROUP_CACHE_SIZE];
+static unsigned int subgroup_cache_next;
+
+static void subgroup_cache_clear(void)
+{
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
+
+    if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
+        return;
+    memset(subgroup_cache, 0, sizeof(subgroup_cache));
+    subgroup_cache_next = 0;
+    CRYPTO_THREAD_unlock(lock);
+}
+
+static int subgroup_cache_find(int nid, const unsigned char *pt, size_t len)
+{
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
+    int i, found = 0;
+
+    if (lock == NULL || !CRYPTO_THREAD_read_lock(lock))
+        return 0;
+    for (i = 0; i < SUBGROUP_CACHE_SIZE && !found; i++)
+        found = subgroup_cache[i].nid == nid && subgroup_cache[i].len == len
+            && memcmp(subgroup_cache[i].pt, pt, len) == 0;
+    CRYPTO_THREAD_unlock(lock);
+    return found;
+}
+
+static void subgroup_cache_add(int nid, const unsigned char *pt, size_t len)
+{
+    CRYPTO_RWLOCK *lock = gost_ec_cache_get_lock();
+    unsigned int i;
+
+    if (lock == NULL || !CRYPTO_THREAD_write_lock(lock))
+        return;
+    i = subgroup_cache_next++ % SUBGROUP_CACHE_SIZE;
+    subgroup_cache[i].nid = nid;
+    subgroup_cache[i].len = len;
+    memcpy(subgroup_cache[i].pt, pt, len);
+    CRYPTO_THREAD_unlock(lock);
+}
+
+/*
+ * The subgroup check of the Edwards curves (cofactor 4) with the
+ * architecture-specific code (arch/<arch>/): 1 or 0, -1 when there is none
+ */
+static int point_in_subgroup_hw(const EC_GROUP *group, const EC_POINT *pub_key,
+                                int nid, BN_CTX *ctx)
+{
+#if defined(GOST_ECP_HW)
+    switch (nid) {
+    case NID_id_tc26_gost_3410_2012_256_paramSetA:
+        return point_in_subgroup_id_tc26_gost_3410_2012_256_paramSetA(group,
+                                                                      pub_key, ctx);
+    case NID_id_tc26_gost_3410_2012_512_paramSetC:
+        return point_in_subgroup_id_tc26_gost_3410_2012_512_paramSetC(group,
+                                                                      pub_key, ctx);
+    }
+#else
+    (void)group;
+    (void)pub_key;
+    (void)nid;
+    (void)ctx;
+#endif
+    return -1;
 }
 
 /*
@@ -330,7 +522,9 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
     BIGNUM *order = NULL;
     EC_POINT *check = NULL;
     const BIGNUM *cofactor = NULL;
-    int ok = 0;
+    unsigned char pt[1 + 2 * 64];
+    size_t len = 0;
+    int ok = 0, nid;
 
     if (!group || !pub_key)
         return 0;
@@ -346,14 +540,29 @@ int gost_ec_pub_key_subgroup_check(const EC_GROUP *group,
         return 0;
 
     BN_CTX_start(ctx);
-    order = BN_CTX_get(ctx);
-    check = EC_POINT_new(group);
-    if (order && check
-        && EC_GROUP_get_order(group, order, ctx)
-        && EC_POINT_mul(group, check, NULL, pub_key, order, ctx)
-        && EC_POINT_is_at_infinity(group, check))
+    nid = EC_GROUP_get_curve_name(group);
+    if (nid != NID_undef)
+        len = EC_POINT_point2oct(group, pub_key, POINT_CONVERSION_UNCOMPRESSED,
+                                 pt, sizeof(pt), ctx);
+    if (len > 0 && subgroup_cache_find(nid, pt, len)) {
         ok = 1;
+        goto end;
+    }
+    ok = point_in_subgroup_hw(group, pub_key, nid, ctx);
+    if (ok < 0) {
+        ok = 0;
+        order = BN_CTX_get(ctx);
+        check = EC_POINT_new(group);
+        if (order && check
+            && EC_GROUP_get_order(group, order, ctx)
+            && EC_POINT_mul(group, check, NULL, pub_key, order, ctx)
+            && EC_POINT_is_at_infinity(group, check))
+            ok = 1;
+    }
 
+    if (ok == 1 && len > 0)
+        subgroup_cache_add(nid, pt, len);
+ end:
     EC_POINT_free(check);
     BN_CTX_end(ctx);
     BN_CTX_free(ctx);
@@ -411,7 +620,8 @@ int gost_ec_verify(const unsigned char *dgst, int dgst_len,
 
     ECDSA_SIG_get0(sig, &sig_r, &sig_s);
 
-    if (BN_is_zero(sig_s) || BN_is_zero(sig_r) ||
+    if (sig_s == NULL || sig_r == NULL ||
+        BN_is_zero(sig_s) || BN_is_zero(sig_r) ||
         BN_is_negative(sig_s) || BN_is_negative(sig_r) ||
         BN_ucmp(sig_s, order) >= 0 || BN_ucmp(sig_r, order) >= 0) {
         GOSTerr(GOST_F_GOST_EC_VERIFY, GOST_R_SIGNATURE_PARTS_GREATER_THAN_Q);
@@ -434,7 +644,9 @@ int gost_ec_verify(const unsigned char *dgst, int dgst_len,
         GOSTerr(GOST_F_GOST_EC_VERIFY, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    v = BN_mod_inverse(v, e, order, ctx);
+    /* constant-time safegcd, faster than BN_mod_inverse() */
+    if (!gost_bn_mod_inverse(v, e, order))
+        v = BN_mod_inverse(v, e, order, ctx);
     if (!v || !BN_mod_mul(z1, sig_s, v, order, ctx)
         || !BN_sub(tmp, order, sig_r)
         || !BN_mod_mul(z2, tmp, v, order, ctx)) {
@@ -643,8 +855,9 @@ int gost_ec_point_mul(const EC_GROUP *group, EC_POINT *r, const BIGNUM *n,
  * or GOST R 34.10-2012 keypair
  *
  */
-int gost_ec_keygen(EC_KEY *ec)
+int gost_ec_keygen(OSSL_LIB_CTX *rand_libctx, EC_KEY *ec)
 {
+    BN_CTX *ctx = NULL;
     BIGNUM *order = NULL, *d = NULL;
     const EC_GROUP *group = (ec) ? EC_KEY_get0_group(ec) : NULL;
     int ok = 0;
@@ -656,7 +869,8 @@ int gost_ec_keygen(EC_KEY *ec)
 
     order = BN_new();
     d = BN_secure_new();
-    if (!order || !d) {
+    ctx = BN_CTX_secure_new_ex(gost_rand_libctx(rand_libctx));
+    if (!order || !d || !ctx) {
         GOSTerr(GOST_F_GOST_EC_KEYGEN, ERR_R_MALLOC_FAILURE);
         goto end;
     }
@@ -667,7 +881,7 @@ int gost_ec_keygen(EC_KEY *ec)
     }
 
     do {
-        if (!BN_rand_range(d, order)) {
+        if (!BN_priv_rand_range_ex(d, order, 0, ctx)) {
             GOSTerr(GOST_F_GOST_EC_KEYGEN, GOST_R_RNG_ERROR);
             goto end;
         }
@@ -681,6 +895,7 @@ int gost_ec_keygen(EC_KEY *ec)
 
     ok = 1;
  end:
+    BN_CTX_free(ctx);
     if (d)
         BN_free(d);
     if (order)

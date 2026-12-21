@@ -8,7 +8,9 @@
 #include "gost_grasshopper_defines.h"
 #include "gost_grasshopper_math.h"
 #include "gost_grasshopper_core.h"
+#include "gost_grasshopper_hw.h"
 #include "gost_gost2015.h"
+#include "gost_mgm_gf.h"
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -19,6 +21,7 @@
 #include "gost_tls12_additional.h"
 #include "e_gost_err.h"
 #include "gost_cipher_details.h"
+#include "gost_fetch.h"
 
 enum GRASSHOPPER_CIPHER_TYPE {
     GRASSHOPPER_CIPHER_ECB = 0,
@@ -134,7 +137,8 @@ GOST_cipher grasshopper_mgm_cipher = {
     .iv_len = 16,
     .flags = EVP_CIPH_NO_PADDING |
         EVP_CIPH_CUSTOM_IV | EVP_CIPH_FLAG_CUSTOM_CIPHER |
-        EVP_CIPH_CTRL_INIT | EVP_CIPH_FLAG_AEAD_CIPHER,
+        EVP_CIPH_CTRL_INIT | EVP_CIPH_FLAG_AEAD_CIPHER |
+        EVP_CIPH_CUSTOM_COPY,
     .cleanup = gost_grasshopper_mgm_cleanup,
     .ctrl = gost_grasshopper_mgm_ctrl,
     .init = gost_grasshopper_cipher_init_mgm,
@@ -194,6 +198,25 @@ gost_grasshopper_cipher_key(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
     grasshopper_set_decrypt_key(&c->decrypt_round_keys, &c->key);
 }
 
+/*
+ * Set 256 bit key into context for the modes which use only encryption
+ * (MGM): the decryption round keys are not computed
+ */
+static GRASSHOPPER_INLINE void
+gost_grasshopper_cipher_key_enc(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        grasshopper_copy128(&c->key.k.k[i],
+                            (const grasshopper_w128_t *)(k + i * 16));
+    }
+
+    grasshopper_set_encrypt_key(&c->encrypt_round_keys, &c->key);
+    for (i = 0; i < GRASSHOPPER_ROUND_KEYS_COUNT; i++) {
+        grasshopper_zero128(&c->decrypt_round_keys.k[i]);
+    }
+}
+
 /* Set master 256-bit key to be used in TLSTREE calculation into context */
 static GRASSHOPPER_INLINE void
 gost_grasshopper_master_key(gost_grasshopper_cipher_ctx * c, const uint8_t *k)
@@ -229,10 +252,11 @@ gost_grasshopper_cipher_destroy_ctr(gost_grasshopper_cipher_ctx * c)
     gost_grasshopper_cipher_ctx_ctr *ctx =
         (gost_grasshopper_cipher_ctx_ctr *) c;
 
-    if (ctx->omac_ctx)
-        EVP_MD_CTX_free(ctx->omac_ctx);
+    gost2015_omac_clear(&ctx->omac);
+    OPENSSL_cleanse(&ctx->omac_keys, sizeof(ctx->omac_keys));
 
     grasshopper_zero128(&ctx->partial_buffer);
+    gost_tlstree_cache_clear(&ctx->tlstree);
 }
 
 static int gost_grasshopper_cipher_init(GOST_cipher_ctx *ctx,
@@ -242,12 +266,13 @@ static int gost_grasshopper_cipher_init(GOST_cipher_ctx *ctx,
     gost_grasshopper_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
 
     if (GOST_cipher_ctx_get_app_data(ctx) == NULL) {
-        GOST_cipher_ctx_set_app_data(ctx, GOST_cipher_ctx_get_cipher_data(ctx));
         if (enc && c->type == GRASSHOPPER_CIPHER_CTRACPKM) {
             gost_grasshopper_cipher_ctx_ctr *ctr = GOST_cipher_ctx_get_cipher_data(ctx);
-            if (init_zero_kdf_seed(ctr->kdf_seed) == 0)
-                return -1;
+            if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx),
+                                   ctr->kdf_seed) != 1)
+                return 0;
         }
+        GOST_cipher_ctx_set_app_data(ctx, GOST_cipher_ctx_get_cipher_data(ctx));
     }
 
     if (key != NULL) {
@@ -262,6 +287,18 @@ static int gost_grasshopper_cipher_init(GOST_cipher_ctx *ctx,
 
     memcpy(GOST_cipher_ctx_iv_noconst(ctx),
            GOST_cipher_ctx_original_iv(ctx), GOST_cipher_ctx_iv_length(ctx));
+
+    /*
+     * CTR: the IV is the upper half of the counter block and a message
+     * starts with a zero lower half, also when the context was used before
+     */
+    if (GOST_cipher_ctx_mode(ctx) == EVP_CIPH_CTR_MODE) {
+        int ivlen = GOST_cipher_ctx_iv_length(ctx);
+
+        memset(GOST_cipher_ctx_iv_noconst(ctx) + ivlen, 0,
+               GRASSHOPPER_BLOCK_SIZE - ivlen);
+        GOST_cipher_ctx_set_num(ctx, 0);
+    }
 
     grasshopper_zero128(&c->buffer);
 
@@ -340,6 +377,22 @@ gost_grasshopper_cipher_init_ctracpkm(GOST_cipher_ctx
     return gost_grasshopper_cipher_init(ctx, key, iv, enc);
 }
 
+/* Block function of the MAC of CTR-ACPKM-OMAC, key is the round keys */
+static void gost_grasshopper_omac_block(const void *key,
+                                        const unsigned char *in,
+                                        unsigned char *out)
+{
+    grasshopper_w128_t x, y, buffer;
+
+    memcpy(&x, in, sizeof(x));
+    grasshopper_encrypt_block((grasshopper_round_keys_t *)key, &x, &y,
+                              &buffer);
+    memcpy(out, &y, sizeof(y));
+    OPENSSL_cleanse(&x, sizeof(x));
+    OPENSSL_cleanse(&y, sizeof(y));
+    OPENSSL_cleanse(&buffer, sizeof(buffer));
+}
+
 static GRASSHOPPER_INLINE int
 gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
                                            *ctx, const unsigned
@@ -347,6 +400,9 @@ gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
                                            char *iv, int enc)
 {
     gost_grasshopper_cipher_ctx_ctr *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    unsigned char keys[64];
+    grasshopper_key_t mac_key;
+    int ret;
 
     /* NB: setting type makes EVP do_cipher callback useless */
     c->c.type = GRASSHOPPER_CIPHER_CTRACPKMOMAC;
@@ -354,34 +410,39 @@ gost_grasshopper_cipher_init_ctracpkm_omac(GOST_cipher_ctx
     if (!c->section_size_set)
         c->section_size = 4096;
 
-    if (key) {
-        unsigned char cipher_key[32];
-        int ret;
-        c->omac_ctx = EVP_MD_CTX_new();
-
-        if (c->omac_ctx == NULL) {
-            GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_INIT_CTRACPKM_OMAC, ERR_R_MALLOC_FAILURE);
-            return 0;
-        }
-
-        if (gost2015_acpkm_omac_init(NID_kuznyechik_mac, enc, key,
-           c->omac_ctx, cipher_key, c->kdf_seed) != 1) {
-            EVP_MD_CTX_free(c->omac_ctx);
-            c->omac_ctx = NULL;
-            return 0;
-        }
-
-        ret = gost_grasshopper_cipher_init(ctx, cipher_key, iv, enc);
-        OPENSSL_cleanse(cipher_key, sizeof(cipher_key));
+    if (key == NULL) {
+        ret = gost_grasshopper_cipher_init(ctx, key, iv, enc);
+        /* the cipher starts the message again, so does the MAC */
+        if (ret > 0)
+            gost2015_omac_restart(&c->omac);
         return ret;
     }
 
-    return gost_grasshopper_cipher_init(ctx, key, iv, enc);
+    /* the MAC is unusable until the new key is set */
+    gost2015_omac_clear(&c->omac);
+    if (gost2015_acpkm_omac_keys(GOST_cipher_ctx_rand_libctx(ctx), enc, key,
+                                 c->kdf_seed, keys) != 1)
+        return 0;
+
+    memcpy(mac_key.k.b, keys + 32, sizeof(mac_key.k.b));
+    grasshopper_set_encrypt_key(&c->omac_keys, &mac_key);
+    gost2015_omac_init(&c->omac, KUZNYECHIK_MAC_MAX_SIZE,
+                       gost_grasshopper_omac_block, &c->omac_keys);
+
+    ret = gost_grasshopper_cipher_init(ctx, keys, iv, enc);
+    OPENSSL_cleanse(keys, sizeof(keys));
+    OPENSSL_cleanse(&mac_key, sizeof(mac_key));
+    if (ret <= 0)
+        gost2015_omac_clear(&c->omac);
+    return ret;
 }
 
-// TODO: const *in, const *c
-void gost_grasshopper_encrypt_wrap(unsigned char *in, unsigned char *out,
-                   gost_grasshopper_cipher_ctx *c) {
+/* block128_f for MGM; the key is not constant, its buffer is written to */
+static void gost_grasshopper_encrypt_wrap(const unsigned char *in,
+                                          unsigned char *out, const void *key)
+{
+    gost_grasshopper_cipher_ctx *c = (gost_grasshopper_cipher_ctx *)key;
+
     grasshopper_encrypt_block(&c->encrypt_round_keys,
                               (grasshopper_w128_t *) in,
                               (grasshopper_w128_t *) out,
@@ -390,90 +451,20 @@ void gost_grasshopper_encrypt_wrap(unsigned char *in, unsigned char *out,
 
 
 
-/* ----------------------------------------------------------------------------------------------- */
-/*! Функция реализует операцию умножения двух элементов конечного поля \f$ \mathbb F_{2^{128}}\f$,
-    порожденного неприводимым многочленом
-    \f$ f(x) = x^{128} + x^7 + x^2 + x + 1 \in \mathbb F_2[x]\f$. Для умножения используется
-    простейшая реализация, основанная на приведении по модулю после каждого шага алгоритма.        */
-/* ----------------------------------------------------------------------------------------------- */
-static void gf128_mul_uint64 (uint64_t *result, uint64_t *arg1, uint64_t *arg2)
-{
-	int i = 0;
-	register uint64_t t, X0, X1;
-	uint64_t Z0 = 0, Z1 = 0;
+// several blocks for MGM, with the architecture-specific code if it pays off
+static void gost_grasshopper_encrypt_blocks_wrap(const unsigned char *in, unsigned char *out,
+                                                 size_t blocks, void *key) {
+    gost_grasshopper_cipher_ctx *c = key;
+    const GRASSHOPPER_HW *hw = grasshopper_hw();
 
-#ifdef L_ENDIAN
-	X0 = BSWAP64(*(arg1 + 1));
-	X1 = BSWAP64(*arg1);
-#else
-	X0 = *(arg1 + 1);
-	X1 = *arg1;
-#endif
-
-	//first 64 bits of arg1
-#ifdef L_ENDIAN
-	t = BSWAP64(*(arg2 + 1));
-#else
-	t = *(arg2 + 1);
-#endif
-
-	for (i = 0; i < 64; i++) {
-		if (t & 0x1) {
-			Z0 ^= X0;
-			Z1 ^= X1;
-		}
-		t >>= 1;
-		if (X1 & 0x8000000000000000) {
-			X1 <<= 1;
-			X1 ^= X0>>63;
-			X0 <<= 1;
-			X0 ^= 0x87;
-		}
-		else {
-			X1 <<= 1;
-			X1 ^= X0>>63;
-			X0 <<= 1;
-		}
-	}
-
-	//second 64 bits of arg2
-#ifdef L_ENDIAN
-	t = BSWAP64(*arg2);
-#else
-	t = *arg2;
-#endif
-
-	for (i = 0; i < 63; i++) {
-		if (t & 0x1) {
-			Z0 ^= X0;
-			Z1 ^= X1;
-		}
-		t >>= 1;
-		if (X1 & 0x8000000000000000) {
-			X1 <<= 1;
-			X1 ^= X0>>63;
-			X0 <<= 1;
-			X0 ^= 0x87;
-		}
-		else {
-			X1 <<= 1;
-			X1 ^= X0>>63;
-			X0 <<= 1;
-		}
-	}
-
-	if (t & 0x1) {
-		Z0 ^= X0;
-		Z1 ^= X1;
-	}
-
-#ifdef L_ENDIAN
-	result[0] = BSWAP64(Z1);
-	result[1] = BSWAP64(Z0);
-#else
-	result[0] = Z1;
-	result[1] = Z0;
-#endif
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        hw->encrypt_blocks(&c->encrypt_round_keys, in, out, blocks);
+        return;
+    }
+    for (; blocks; blocks--, in += GRASSHOPPER_BLOCK_SIZE, out += GRASSHOPPER_BLOCK_SIZE) {
+        grasshopper_encrypt_block(&c->encrypt_round_keys, (grasshopper_w128_t *) in,
+                                  (grasshopper_w128_t *) out, &c->buffer);
+    }
 }
 
 static GRASSHOPPER_INLINE int
@@ -488,10 +479,12 @@ gost_grasshopper_cipher_init_mgm(GOST_cipher_ctx *ctx, const unsigned char *key,
         return 1;
     if (key) {
         bl = GOST_cipher_ctx_iv_length(ctx);
-        gost_grasshopper_cipher_key(&mctx->ks.gh_ks, key);
+        gost_grasshopper_cipher_key_enc(&mctx->ks.gh_ks, key);
         gost_grasshopper_master_key(&mctx->ks.gh_ks, key);
+        gost_tlstree_cache_clear(&mctx->tlstree);
         gost_mgm128_init(&mctx->mgm, &mctx->ks,
-                         (block128_f) gost_grasshopper_encrypt_wrap, gf128_mul_uint64, bl);
+                         gost_grasshopper_encrypt_wrap,
+                         gost_grasshopper_encrypt_blocks_wrap, gost_mgm_gf128_mul, bl);
 
         /*
          * If we have an iv can set it directly, otherwise use saved IV.
@@ -527,6 +520,16 @@ static int gost_grasshopper_cipher_do_ecb(GOST_cipher_ctx *ctx, unsigned char *o
     unsigned char *current_out = out;
     size_t blocks = inl / GRASSHOPPER_BLOCK_SIZE;
     size_t i;
+    const GRASSHOPPER_HW *hw = grasshopper_hw();
+
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        if (encrypting) {
+            hw->encrypt_blocks(&c->encrypt_round_keys, in, out, blocks);
+        } else {
+            hw->decrypt_blocks(&c->decrypt_round_keys, in, out, blocks);
+        }
+        return 1;
+    }
 
     for (i = 0; i < blocks;
          i++, current_in += GRASSHOPPER_BLOCK_SIZE, current_out +=
@@ -559,8 +562,14 @@ static int gost_grasshopper_cipher_do_cbc(GOST_cipher_ctx *ctx, unsigned char *o
     size_t blocks = inl / GRASSHOPPER_BLOCK_SIZE;
     size_t i;
     grasshopper_w128_t *currentBlock;
+    const GRASSHOPPER_HW *hw = grasshopper_hw();
 
     currentBlock = (grasshopper_w128_t *) iv;
+
+    if (hw != NULL && !encrypting && blocks >= hw->min_blocks) {
+        hw->cbc_decrypt_blocks(&c->decrypt_round_keys, currentBlock, in, out, blocks);
+        return 1;
+    }
 
     for (i = 0; i < blocks;
          i++, current_in += GRASSHOPPER_BLOCK_SIZE, current_out +=
@@ -622,6 +631,7 @@ static int gost_grasshopper_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *o
     size_t lasted = inl;
     size_t i;
     size_t blocks;
+    const GRASSHOPPER_HW *hw = grasshopper_hw();
     grasshopper_w128_t *iv_buffer;
     grasshopper_w128_t tmp;
 
@@ -635,6 +645,27 @@ static int gost_grasshopper_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *o
 
     iv_buffer = (grasshopper_w128_t *) iv;
 
+    /*
+     * All the rest in one call, the partial last block included: its
+     * keystream comes from the same pass, partial_buffer keeps it (it is
+     * read only after a partial block)
+     */
+    if (hw != NULL && hw->ctr_bytes != NULL
+        && (lasted + GRASSHOPPER_BLOCK_SIZE - 1) / GRASSHOPPER_BLOCK_SIZE >= hw->min_blocks) {
+        hw->ctr_bytes(&c->c.encrypt_round_keys, iv_buffer, current_in, current_out, lasted,
+                      lasted % GRASSHOPPER_BLOCK_SIZE ? c->partial_buffer.b : NULL);
+        GOST_cipher_ctx_set_num(ctx, (unsigned int) (lasted % GRASSHOPPER_BLOCK_SIZE));
+        return inl;
+    }
+
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        hw->ctr_blocks(&c->c.encrypt_round_keys, iv_buffer, current_in, current_out, blocks);
+        current_in += blocks * GRASSHOPPER_BLOCK_SIZE;
+        current_out += blocks * GRASSHOPPER_BLOCK_SIZE;
+        lasted -= blocks * GRASSHOPPER_BLOCK_SIZE;
+        blocks = 0;
+    }
+
     // full parts
     for (i = 0; i < blocks; i++) {
         currentInputBlock = (grasshopper_w128_t *) current_in;
@@ -643,23 +674,20 @@ static int gost_grasshopper_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *o
                                   &c->partial_buffer, &c->c.buffer);
         grasshopper_plus128(&tmp, &c->partial_buffer, currentInputBlock);
         grasshopper_copy128(currentOutputBlock, &tmp);
-        ctr128_inc(iv_buffer->b);
+        ctr128_inc(iv);
         current_in += GRASSHOPPER_BLOCK_SIZE;
         current_out += GRASSHOPPER_BLOCK_SIZE;
         lasted -= GRASSHOPPER_BLOCK_SIZE;
     }
 
     if (lasted > 0) {
-        currentInputBlock = (grasshopper_w128_t *) current_in;
-        currentOutputBlock = (grasshopper_w128_t *) current_out;
         grasshopper_encrypt_block(&c->c.encrypt_round_keys, iv_buffer,
                                   &c->partial_buffer, &c->c.buffer);
         for (i = 0; i < lasted; i++) {
-            currentOutputBlock->b[i] =
-                c->partial_buffer.b[i] ^ currentInputBlock->b[i];
+            current_out[i] = c->partial_buffer.b[i] ^ current_in[i];
         }
         GOST_cipher_ctx_set_num(ctx, i);
-        ctr128_inc(iv_buffer->b);
+        ctr128_inc(iv);
     }
 
     return inl;
@@ -687,6 +715,7 @@ static int gost_grasshopper_cipher_do_ctracpkm(GOST_cipher_ctx *ctx,
     unsigned int num = GOST_cipher_ctx_num(ctx);
     size_t blocks, i, lasted = inl;
     grasshopper_w128_t tmp;
+    const GRASSHOPPER_HW *hw = grasshopper_hw();
 
     while ((num & GRASSHOPPER_BLOCK_MASK) && lasted) {
         *out++ = *in++ ^ c->partial_buffer.b[num & GRASSHOPPER_BLOCK_MASK];
@@ -694,6 +723,29 @@ static int gost_grasshopper_cipher_do_ctracpkm(GOST_cipher_ctx *ctx,
         num++;
     }
     blocks = lasted / GRASSHOPPER_BLOCK_SIZE;
+
+    if (hw != NULL && blocks >= hw->min_blocks) {
+        while (blocks > 0) {
+            size_t chunk = blocks;
+
+            apply_acpkm_grasshopper(c, &num);
+            // same number of blocks as the loop below makes before next meshing
+            if (c->section_size) {
+                size_t left = (c->section_size - num + GRASSHOPPER_BLOCK_SIZE - 1)
+                    / GRASSHOPPER_BLOCK_SIZE;
+
+                if (chunk > left)
+                    chunk = left;
+            }
+            hw->ctr_blocks(&c->c.encrypt_round_keys, (grasshopper_w128_t *) iv, in, out,
+                           chunk);
+            in += chunk * GRASSHOPPER_BLOCK_SIZE;
+            out += chunk * GRASSHOPPER_BLOCK_SIZE;
+            num += chunk * GRASSHOPPER_BLOCK_SIZE;
+            lasted -= chunk * GRASSHOPPER_BLOCK_SIZE;
+            blocks -= chunk;
+        }
+    }
 
     // full parts
     for (i = 0; i < blocks; i++) {
@@ -735,23 +787,40 @@ static int gost_grasshopper_cipher_do_ctracpkm_omac(GOST_cipher_ctx *ctx,
 {
     int result;
     gost_grasshopper_cipher_ctx_ctr *c = GOST_cipher_ctx_get_cipher_data(ctx);
-    /* As in and out can be the same pointer, process unencrypted here */
-    if (GOST_cipher_ctx_encrypting(ctx))
-        EVP_DigestSignUpdate(c->omac_ctx, in, inl);
+
+    if (c->omac.bl == 0) {
+        GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_DO_CTRACPKM_OMAC,
+                GOST_R_MAC_KEY_NOT_SET);
+        return -1;
+    }
 
     if (in == NULL && inl == 0) { /* Final call */
-        return gost2015_final_call(ctx, c->omac_ctx, KUZNYECHIK_MAC_MAX_SIZE, c->tag, gost_grasshopper_cipher_do_ctracpkm);
+        unsigned char mac[KUZNYECHIK_MAC_MAX_SIZE];
+
+        gost2015_omac_final(&c->omac, gost_grasshopper_omac_block,
+                            &c->omac_keys, mac);
+        result = gost2015_final_call(ctx, mac, KUZNYECHIK_MAC_MAX_SIZE, c->tag,
+                                     gost_grasshopper_cipher_do_ctracpkm);
+        OPENSSL_cleanse(mac, sizeof(mac));
+        return result;
     }
 
     if (in == NULL) {
         GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_DO_CTRACPKM_OMAC, ERR_R_EVP_LIB);
         return -1;
     }
+
+    /* As in and out can be the same pointer, process unencrypted here */
+    if (GOST_cipher_ctx_encrypting(ctx))
+        gost2015_omac_update(&c->omac, gost_grasshopper_omac_block,
+                             &c->omac_keys, in, inl);
+
     result = gost_grasshopper_cipher_do_ctracpkm(ctx, out, in, inl);
 
     /* As in and out can be the same pointer, process decrypted here */
-    if (!GOST_cipher_ctx_encrypting(ctx))
-        EVP_DigestSignUpdate(c->omac_ctx, out, inl);
+    if (!GOST_cipher_ctx_encrypting(ctx) && result > 0)
+        gost2015_omac_update(&c->omac, gost_grasshopper_omac_block,
+                             &c->omac_keys, out, inl);
 
     return result;
 }
@@ -887,6 +956,39 @@ static int gost_grasshopper_cipher_do_ofb(GOST_cipher_ctx *ctx, unsigned char *o
     return 1;
 }
 
+/*
+ * CFB decryption of full blocks with the multi-block code: the gamma of
+ * block k is E(C_{k-1}), E(IV) for the first one. iv is updated to the last
+ * ciphertext block. in and out may be the same buffer.
+ */
+static void gost_grasshopper_cfb_decrypt_blocks(const GRASSHOPPER_HW *hw,
+                                                gost_grasshopper_cipher_ctx *c, unsigned char *iv,
+                                                const unsigned char *in, unsigned char *out,
+                                                size_t blocks)
+{
+    unsigned char buf[GRASSHOPPER_HW_CHUNK_BLOCKS * GRASSHOPPER_BLOCK_SIZE];
+    size_t n, k, used = 0;
+
+    while (blocks > 0) {
+        n = blocks < GRASSHOPPER_HW_CHUNK_BLOCKS ? blocks : GRASSHOPPER_HW_CHUNK_BLOCKS;
+        memcpy(buf, iv, GRASSHOPPER_BLOCK_SIZE);
+        memcpy(buf + GRASSHOPPER_BLOCK_SIZE, in, (n - 1) * GRASSHOPPER_BLOCK_SIZE);
+        // the next iv is read before out overwrites it
+        memcpy(iv, in + (n - 1) * GRASSHOPPER_BLOCK_SIZE, GRASSHOPPER_BLOCK_SIZE);
+        hw->encrypt_blocks(&c->encrypt_round_keys, buf, buf, n);
+        for (k = 0; k < n * GRASSHOPPER_BLOCK_SIZE; k++) {
+            out[k] = in[k] ^ buf[k];
+        }
+        if (n > used) {
+            used = n;
+        }
+        in += n * GRASSHOPPER_BLOCK_SIZE;
+        out += n * GRASSHOPPER_BLOCK_SIZE;
+        blocks -= n;
+    }
+    OPENSSL_cleanse(buf, used * GRASSHOPPER_BLOCK_SIZE);
+}
+
 static int gost_grasshopper_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
                                           const unsigned char *in, size_t inl)
 {
@@ -919,6 +1021,23 @@ static int gost_grasshopper_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *o
         } else {
             GOST_cipher_ctx_set_num(ctx, (int)j);
             return 1;
+        }
+    }
+
+    /*
+     * Decryption is parallel: P_k = C_k ^ E(C_{k-1}), so E() of the previous
+     * ciphertext blocks is computed for a chunk at once. The last block is
+     * left to the code below, as in the serial loop.
+     */
+    if (!encrypting && inl - i > GRASSHOPPER_BLOCK_SIZE) {
+        size_t blocks = (inl - i - 1) / GRASSHOPPER_BLOCK_SIZE;
+        const GRASSHOPPER_HW *hw = grasshopper_hw();
+
+        if (hw != NULL && blocks >= hw->min_blocks) {
+            gost_grasshopper_cfb_decrypt_blocks(hw, c, iv, in_ptr, out_ptr, blocks);
+            i += blocks * GRASSHOPPER_BLOCK_SIZE;
+            in_ptr += blocks * GRASSHOPPER_BLOCK_SIZE;
+            out_ptr += blocks * GRASSHOPPER_BLOCK_SIZE;
         }
     }
 
@@ -999,10 +1118,11 @@ static int gost_grasshopper_set_asn1_parameters(GOST_cipher_ctx *ctx, ASN1_TYPE 
          * runs us with key=NULL/enc=0 to freeze the AlgorithmIdentifier *before*
          * the encrypt-side key init regenerates the seed. Generate it here so
          * the wire UKM matches what the subsequent encrypt will use (the
-         * key-bearing init in gost2015_acpkm_omac_init now skips RAND_bytes
+         * key-bearing init in gost2015_acpkm_omac_keys now skips RAND_bytes
          * when kdf_seed is already non-zero).
          */
-        if (init_zero_kdf_seed(ctr->kdf_seed) != 1)
+        if (init_zero_kdf_seed(GOST_cipher_ctx_rand_libctx(ctx),
+                                   ctr->kdf_seed) != 1)
             return 0;
 
         /* CMS implies 256kb section_size */
@@ -1047,6 +1167,7 @@ static int gost_grasshopper_mgm_cleanup(GOST_cipher_ctx *c)
         return 0;
     gost_grasshopper_cipher_destroy(&mctx->ks.gh_ks);
     OPENSSL_cleanse(&mctx->mgm, sizeof(mctx->mgm));
+    gost_tlstree_cache_clear(&mctx->tlstree);
     if (mctx->iv != GOST_cipher_ctx_iv_noconst(c))
         OPENSSL_free(mctx->iv);
     return 1;
@@ -1069,6 +1190,7 @@ static int gost_grasshopper_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void
         mctx->iv = iv;
         mctx->taglen = -1;
         mctx->tlstree_mode = TLSTREE_MODE_NONE;
+        gost_tlstree_cache_clear(&mctx->tlstree);
         return 1;
 
     case EVP_CTRL_GET_IVLEN:
@@ -1119,16 +1241,33 @@ static int gost_grasshopper_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void
         }
         return 1;
 
+    case EVP_CTRL_COPY:
+        {
+            GOST_cipher_ctx *out = ptr;
+            gost_mgm_ctx *out_mctx =
+                (gost_mgm_ctx *)GOST_cipher_ctx_get_cipher_data(out);
+
+            /* the copy must use its own key schedule and IV buffer */
+            out_mctx->mgm.key = &out_mctx->ks;
+            out_mctx->iv = GOST_cipher_ctx_iv_noconst(out);
+        }
+        return 1;
+
     case EVP_CTRL_TLSTREE:
         {
             unsigned char newkey[32];
-            if (gost_tlstree_grasshopper_mgm(
+            /*
+             * The key changes once per several records: 2 means the key
+             * installed after the previous call is still the right one.
+             */
+            if (gost_tlstree_grasshopper_mgm_cached(&mctx->tlstree,
                     mctx->ks.gh_ks.master_key.k.b, newkey,
                     (const unsigned char *)ptr, mctx->tlstree_mode)
-                  > 0) {
-                gost_grasshopper_cipher_key(&mctx->ks.gh_ks, newkey);
-                OPENSSL_cleanse(newkey, sizeof(newkey));
+                  == 1) {
+                gost_grasshopper_cipher_key_enc(&mctx->ks.gh_ks, newkey);
+                gost_tlstree_cache_installed(&mctx->tlstree);
             }
+            OPENSSL_cleanse(newkey, sizeof(newkey));
         }
         return 1;
 
@@ -1141,8 +1280,10 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
 {
     switch (type) {
     case EVP_CTRL_RAND_KEY:{
-            if (RAND_priv_bytes
-                ((unsigned char *)ptr, GOST_cipher_ctx_key_length(ctx)) <= 0) {
+            if (RAND_priv_bytes_ex(
+                    gost_rand_libctx(GOST_cipher_ctx_rand_libctx(ctx)),
+                    (unsigned char *)ptr,
+                    GOST_cipher_ctx_key_length(ctx), 0) <= 0) {
                 GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL, GOST_R_RNG_ERROR);
                 return -1;
             }
@@ -1210,8 +1351,15 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
               return -1;
           }
 
-          if (gost_tlstree_grasshopper_cbc(c->master_key.k.b, newkey,
+          if (gost_tlstree_grasshopper_cbc_cached(&ctr_ctx->tlstree, c->master_key.k.b, newkey,
                 (const unsigned char *)seq, TLSTREE_MODE_NONE) > 0) {
+            /*
+             * The key changes once per many records. c->key is the key the
+             * round keys were expanded from (key meshing included), so the
+             * expansion is skipped only when it is the same key.
+             */
+            int same = CRYPTO_memcmp(c->key.k.b, newkey, sizeof(newkey)) == 0;
+
             memset(adjusted_iv, 0, 16);
             memcpy(adjusted_iv, GOST_cipher_ctx_original_iv(ctx), 8);
             for(j=7,carry=0; j>=0; j--)
@@ -1223,7 +1371,8 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
             GOST_cipher_ctx_set_num(ctx, 0);
             memcpy(GOST_cipher_ctx_iv_noconst(ctx), adjusted_iv, 16);
 
-            gost_grasshopper_cipher_key(c, newkey);
+            if (!same)
+                gost_grasshopper_cipher_key(c, newkey);
             OPENSSL_cleanse(newkey, sizeof(newkey));
             return 1;
           }
@@ -1297,22 +1446,13 @@ static int gost_grasshopper_cipher_ctl(GOST_cipher_ctx *ctx, int type, int arg, 
       return gost2015_process_unprotected_attributes(x, arg, KUZNYECHIK_MAC_MAX_SIZE, c->tag);
     }
     case EVP_CTRL_COPY: {
-        GOST_cipher_ctx *out = ptr;
-
-        gost_grasshopper_cipher_ctx_ctr *out_cctx = GOST_cipher_ctx_get_cipher_data(out);
-        gost_grasshopper_cipher_ctx_ctr *in_cctx  = GOST_cipher_ctx_get_cipher_data(ctx);
+        gost_grasshopper_cipher_ctx_ctr *in_cctx = GOST_cipher_ctx_get_cipher_data(ctx);
 
         if (in_cctx->c.type != GRASSHOPPER_CIPHER_CTRACPKMOMAC)
             return -1;
 
-        if (in_cctx->omac_ctx == out_cctx->omac_ctx) {
-            out_cctx->omac_ctx = EVP_MD_CTX_new();
-            if (out_cctx->omac_ctx == NULL) {
-                GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL, ERR_R_MALLOC_FAILURE);
-                return -1;
-            }
-        }
-        return EVP_MD_CTX_copy(out_cctx->omac_ctx, in_cctx->omac_ctx);
+        /* the MAC state is in the cipher data, which is already copied */
+        return 1;
     }
     default:
         GOSTerr(GOST_F_GOST_GRASSHOPPER_CIPHER_CTL,

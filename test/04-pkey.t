@@ -6,7 +6,7 @@ my $target = $ARGV[0];
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' – expected one of @valid_target");
 }
-plan(2);
+plan(5);
 use Cwd 'abs_path';
 
 # prepare data for 
@@ -330,11 +330,13 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
 '8e5b7bd8b3680d3dc33627c5bed85fdeb4e1ba67307714eb260412ddbb4bb87e',
 '3fbc1dc5b1922f17864871d57bdabd58e342b3e1bfcb39b9cff7b63b680bfcf0']
 );
-    plan(94);
-    my $pkeyopt = $target eq 'engine' ? "-pkeyopt ukmhex:0100000000000000" : "";
+    # The provider has ECDHE as well; there are no values of it for GOST2001
+    plan($target eq 'engine' ? 94 : 134);
+    my $vko_opt = "-pkeyopt " . ($target eq 'engine' ? 'ukmhex' : 'hexkdf-ukm') . ":0100000000000000";
     while(my($id, $v) = each %derives) {
         my ($alice,$alicehash,$bob,$bobhash,$secrethashvko,$secrethashecdhe,$malice) = @$v;
-        my $expected_secret_hash = $target eq 'engine' ? $secrethashvko : $secrethashecdhe;
+        my @modes = ( [ 'VKO', $vko_opt, $secrethashvko ] );
+        push @modes, [ 'ECDHE', '', $secrethashecdhe ] if $target eq 'provider' && $id !~ m/^id-GostR3410-2001-/;
         # Alice: keygen
         open $F,">",'alice.prv';
         print $F $alice;
@@ -347,15 +349,14 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
         close $F;
         system("$openssl_bin pkey -in bob.prv -out bob.pub.der -pubout -outform DER");
         like(`$openssl_bin dgst -sha256 -r bob.pub.der`, qr/^$bobhash/, "Compute public key:$id:Bob");
-        SKIP: {
-            skip "Provider doesn't support derive for GOST2001 paramsets", 4
-                if $target eq 'provider' && $id =~ m/^id-GostR3410-2001-/;
+        foreach my $mode (@modes) {
+            my ($name, $pkeyopt, $expected_secret_hash) = @$mode;
             # Alice: derive
-            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey bob.pub.der -peerform DER $pkeyopt -out secret_a.bin") == 0,"Derive succeeded for Alice");
-            like(`$openssl_bin dgst -sha256 -r secret_a.bin`,qr/^\Q$expected_secret_hash\E/,"Compute shared key:$id:Alice:Bob");
+            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey bob.pub.der -peerform DER $pkeyopt -out secret_a.bin") == 0,"$name: derive succeeded for Alice");
+            like(`$openssl_bin dgst -sha256 -r secret_a.bin`,qr/^\Q$expected_secret_hash\E/,"$name: compute shared key:$id:Alice:Bob");
             # Bob: derive
-            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey alice.pub.der -peerform DER $pkeyopt -out secret_b.bin") == 0,"Derive succeeded for Bob");
-            like(`$openssl_bin dgst -sha256 -r secret_b.bin`,qr/^\Q$expected_secret_hash\E/,"Compute shared key:$id:Bob:Alice");
+            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey alice.pub.der -peerform DER $pkeyopt -out secret_b.bin") == 0,"$name: derive succeeded for Bob");
+            like(`$openssl_bin dgst -sha256 -r secret_b.bin`,qr/^\Q$expected_secret_hash\E/,"$name: compute shared key:$id:Bob:Alice");
         }
         if (defined $malice && $malice ne "") {
             # Malice: negative test -- this PEM is in the small subgroup
@@ -363,8 +364,11 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
             print $F $malice;
             close $F;
             # NB system should return true on failure, so this is a negative test
-            ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "Compute shared key:$id:Alice:Malice");
-            ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "Compute shared key:$id:Bob:Malice");
+            foreach my $mode (@modes) {
+                my ($name, $pkeyopt) = @$mode;
+                ok(system("$openssl_bin pkeyutl -derive -inkey alice.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "$name: compute shared key:$id:Alice:Malice");
+                ok(system("$openssl_bin pkeyutl -derive -inkey bob.prv -keyform PEM -peerkey malice.pub -peerform PEM $pkeyopt -out secret_m.bin"), "$name: compute shared key:$id:Bob:Malice");
+            }
         }
     }
     unlink "alice.prv";
@@ -380,6 +384,140 @@ MF4CAQAwFwYIKoUDBwEBAQIwCwYJKoUDBwECAQIDBEDsI/BH7zxilCahaafnqe3ILFBHUf+pM0wAqwZl
 # 10. Разобрать стандартый encrypted key
 
 # 11. Сгенерирвоать encrypted key и его разобрать.
+
+# 12. Key transport: wrap and unwrap a session key
+subtest 'key transport' => sub {
+    my @cases = ( ['gost2012_256', 'A'], ['gost2012_512', 'A'], ['gost2001', 'A'] );
+    # 4 checks per GKT case + 7 KEG checks + 1 negative
+    plan(4 * scalar(@cases) + 7 + 1);
+
+    # Exactly 32 bytes: GOST session key size
+    open $F, ">", "session.bin";
+    print $F "0123456789abcdef0123456789abcdef";
+    close $F;
+    my $session_hash = `$openssl_bin dgst -sha256 -r session.bin`;
+    # Keep the digest only: 'dgst -r' output contains the file name too
+    ($session_hash) = $session_hash =~ /^([0-9a-f]+)/;
+    $session_hash //= '';
+
+    foreach my $case (@cases) {
+        my ($alg, $paramset) = @$case;
+        # Recipient keygen
+        ok(system("$openssl_bin genpkey -algorithm $alg -pkeyopt paramset:$paramset -out recip.prv.pem") == 0, "Keygen:$alg");
+        # CryptoPro key transport (GKT) roundtrip
+        ok(system("$openssl_bin pkeyutl -encrypt -inkey recip.prv.pem -in session.bin -out wrapped.bin") == 0, "GKT encrypt:$alg");
+        ok(system("$openssl_bin pkeyutl -decrypt -inkey recip.prv.pem -in wrapped.bin -out unwrapped.bin") == 0, "GKT decrypt:$alg");
+        like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "GKT roundtrip:$alg");
+    }
+
+    ok(system("$openssl_bin genpkey -algorithm gost2012_256 -pkeyopt paramset:A -out keg.prv.pem") == 0, "KEG keygen:gost2012_256");
+    # KEG/KExp15 transport roundtrip
+    ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG encrypt:kuznyechik-ctr");
+    ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:kuznyechik-ctr") == 0, "KEG decrypt:kuznyechik-ctr");
+    like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:kuznyechik-ctr");
+
+    ok(system("$openssl_bin pkeyutl -encrypt -inkey keg.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG encrypt:magma-ctr");
+    ok(system("$openssl_bin pkeyutl -decrypt -inkey keg.prv.pem -in wrapped.bin -out unwrapped.bin -pkeyopt cipher:magma-ctr") == 0, "KEG decrypt:magma-ctr");
+    like(`$openssl_bin dgst -sha256 -r unwrapped.bin`, qr/^\Q$session_hash\E/, "KEG roundtrip:magma-ctr");
+    unlink "keg.prv.pem";
+
+    # KEG is impossible with GOST R 34.10-2001 keys
+    ok(system("$openssl_bin pkeyutl -encrypt -inkey recip.prv.pem -in session.bin -out wrapped.bin -pkeyopt cipher:kuznyechik-ctr") != 0, "KEG rejected for GOST2001");
+
+    unlink "recip.prv.pem";
+    unlink "wrapped.bin";
+    unlink "unwrapped.bin";
+    unlink "session.bin";
+};
+
+# All the formats of a private key in PKCS#8 that the module can read, the
+# value of the key is 01 02 03 ... in all of them
+subtest 'formats of private keys' => sub {
+    my $len = sub {
+        my ($n) = @_;
+        return $n < 0x80 ? pack("C", $n) : $n < 0x100 ? pack("CC", 0x81, $n) : pack("Cn", 0x82, $n);
+    };
+    my $der = sub { my ($tag, $data) = @_; return pack("C", $tag) . $len->(length($data)) . $data; };
+    # [ name, length, AlgorithmIdentifier, key / mask1, key / mask1 / mask2 ],
+    # the division is modulo q. The masks are 21 22 23 ... and 41 42 43 ...
+    my @keys = (
+        [ 'gost2012_256', 32, '301f06082a85030701010101301306072a85030202230106082a85030701010202',
+          '670d629e32cf4a85379fed93b4eb2f1fa906e9af88a4026d0ffdde7da32f9e16',
+          '58ecef1d682af5bba69c2d8c2326651dd670a244a1116b3424c9a79ffc0955b5' ],
+        [ 'gost2012_512', 64, '302106082a85030701010102301506092a850307010201020106082a85030701010203',
+          'c395e709c93405b976d7949dc588d532b3a6a67c099b06ffa014c0d45245a414' .
+          'aa690cc1ae8ff7a73628f3df963fba1a6b904b037ee81ff838aa08f7b7a55d0b',
+          '75ba4e12ac0db755f500ac056f3a052b71643ea4acc363e36b5d0b1a938409cd' .
+          '50aad7ea16d5cabf489446fb3446e084efa5cf01208f60d2f8d45ad466f417a2' ],
+    );
+    plan(@keys * (6 + ($target eq 'provider' ? 2 : 0)));
+    foreach my $test (@keys) {
+        my ($alg, $size, $algid, $masked, $masked_twice) = @$test;
+        my $key = pack("C*", 1 .. $size);
+        my $mask1 = pack("C*", 0x21 .. 0x20 + $size);
+        my $mask2 = pack("C*", 0x41 .. 0x40 + $size);
+        ($masked, $masked_twice) = map { pack("H*", $_) } ($masked, $masked_twice);
+        my $text = uc(unpack("H*", reverse($key)));
+        my $read = sub {
+            my ($value, $args) = @_;
+            open my $f, ">:raw", "format.der" or die "format.der: $!";
+            print $f $der->(0x30, "\x02\x01\x00" . pack("H*", $algid) . $der->(0x04, $value));
+            close $f;
+            return scalar(`$openssl_bin pkey -inform DER -in format.der $args`);
+        };
+        # [ name, value ]
+        foreach my $format ([ 'little-endian', $key ],
+                            [ 'with a mask', $masked . $mask1 ],
+                            [ 'with two masks', $masked_twice . $mask1 . $mask2 ],
+                            [ 'OCTET STRING', $der->(0x04, $key) ],
+                            [ 'INTEGER', $der->(0x02, scalar(reverse($key))) ],
+                            # the public key is not used
+                            [ 'MaskedKey', $der->(0x30, $der->(0x04, $masked . $mask1) . $der->(0x04, "")) ]) {
+            my ($name, $value) = @$format;
+            like($read->($value, "-text -noout"), qr/^Private key: \Q$text\E$/m, "$alg: $name");
+        }
+        # The check of keys: there is none in the engine interface
+        if ($target eq 'provider') {
+            like($read->($key, "-check -noout 2>&1"), qr/Key is valid/, "$alg: check of the key pair");
+            $read->($key, "-pubout -out format.pub");
+            like(`$openssl_bin pkey -pubin -in format.pub -pubcheck -noout 2>&1`, qr/Key is valid/,
+                "$alg: check of the public key");
+        }
+    }
+    unlink "format.der", "format.pub";
+};
+
+# Ciphers of OpenSSL must work as usual when the module is loaded: a patch
+# of OpenSSL for the parameters of GOST ciphers can break the others
+subtest "AES with the module loaded" => sub {
+    plan(7);
+    my $cms = "$openssl_bin cms -binary -secretkey 000102030405060708090a0b0c0d0e0f";
+    ok(system("$openssl_bin genpkey -algorithm gost2012_256 -pkeyopt paramset:A -out aes.prv.pem") == 0, "Keygen");
+    my $key = `$openssl_bin pkey -in aes.prv.pem`;
+    ok(system("$openssl_bin pkey -in aes.prv.pem -aes-256-cbc -passout pass:12345 -out aes.enc.pem") == 0, "Key encryption");
+    is(`$openssl_bin pkey -in aes.enc.pem -passin pass:12345`, $key, "Key decryption");
+    isnt($key, "", "Key is not empty");
+    ok(system("$cms -EncryptedData_encrypt -aes-128-cbc -in aes.prv.pem -outform DER -out aes.cms") == 0, "CMS encryption");
+    is(`$cms -EncryptedData_decrypt -inform DER -in aes.cms`, $key, "CMS decryption");
+    # Without the IV the commands above can agree with each other: this key
+    # is encrypted by OpenSSL without any patches
+    open my $f, ">", "aes.enc.pem";
+    print $f <<'EOKEY';
+-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBBvX+Yng2Bjuxe+nLQt
+FslZAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQOsCuQ6eu8IhenQdC
+lsv/lgRADyJjFv1Zl0JHRPOtzrEsLyjgEFAK6wmjwj7d/BQ/7+Eokt6297JC78gQ
+TiVHurguHvUBASS7PHbOsJUMHkPNFQ==
+-----END ENCRYPTED PRIVATE KEY-----
+EOKEY
+    close $f;
+    is(`$openssl_bin pkey -in aes.enc.pem -passin pass:12345`, <<'EOKEY', "Decryption of a key of the original OpenSSL");
+-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIDfLaUz4wUP8vM16Ou15Boixdnn7BL23wq47AIwqPpw4
+-----END PRIVATE KEY-----
+EOKEY
+    unlink "aes.prv.pem", "aes.enc.pem", "aes.cms";
+};
 
 unlink "test.cnf";
 

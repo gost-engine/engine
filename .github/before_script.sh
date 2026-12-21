@@ -12,26 +12,50 @@ if [ "${APT_INSTALL-}" ]; then
 fi
 
 git clone --depth 1 -b $OPENSSL_BRANCH https://github.com/openssl/openssl.git
-if [ "${PATCH_OPENSSL}" == "1" ]; then
-    git apply patches/openssl-tls1.3.patch
-    git apply patches/openssl-asn1_item_verify_ctx.patch
-    git apply patches/openssl-x509_sig_info_init.patch
-    git apply patches/openssl-aes_cfb128_vaes_x64.patch
-fi
 
-# pkcs12 RFC 9337/9548 libcrypto fallbacks (see patches/pkcs12/README.md).
-# 3.6 needs the tls1.3 patch above as a prerequisite, so it stays gated
-# on PATCH_OPENSSL=1. 4.0 has no prereqs and is applied unconditionally
-# (the engine API is gone from apps/pkcs12.c on 4.0, so provider-mode
-# pkcs12 export hard-requires these fallbacks).
+# OpenSSL 3.x is patched with PATCH_OPENSSL=1 only. 4.0 is patched always:
+# it has no engines, and the provider needs the patches.
+# pkcs12: RFC 9337/9548 libcrypto fallbacks (see patches/pkcs12/README.md).
 case "$OPENSSL_BRANCH" in
+    openssl-3.5.*)
+        if [ "${PATCH_OPENSSL}" == "1" ]; then
+            git apply patches/openssl-tls1.3-3.5.patch
+            git apply patches/openssl-tls1.3-sigalg-of-key-3.5.patch
+            git apply patches/openssl-tls1.2-3.5.patch
+            git apply patches/openssl-asn1_item_verify_ctx-3.5.patch
+            git apply patches/openssl-x509_sig_info_init-3.5.patch
+            git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.5.patch
+        fi
+        ;;
     openssl-3.6.0)
         if [ "${PATCH_OPENSSL}" == "1" ]; then
+            git apply patches/openssl-tls1.3-3.6.patch
+            git apply patches/openssl-tls1.3-sigalg-of-key-3.6.patch
+            git apply patches/openssl-tls1.2-3.6.patch
+            git apply patches/openssl-asn1_item_verify_ctx-3.6.patch
+            git apply patches/openssl-x509_sig_info_init-3.6.patch
+            git apply patches/openssl-aes_cfb128_vaes_x64-3.6.patch
             git apply patches/pkcs12/openssl-pkcs12-provider-pbe-3.6.patch
         fi
         ;;
     openssl-4.0.0)
         git apply patches/pkcs12/openssl-pkcs12-provider-pbe-4.0.patch
+        # Verification of X.509 signatures with provider digests, fixed in 4.1
+        git apply patches/openssl-asn1_item_verify-4.0.patch
+        # Certificates signed with provider digests in libssl, fixed in 4.1
+        git apply patches/openssl-x509_md_fetch-4.0.patch
+        # TLS 1.2 and 1.3 with the provider, script.sh enables their tests
+        git apply patches/openssl-tls1.2-4.0.patch
+        git apply patches/openssl-tls1.3-4.0.patch
+        git apply patches/openssl-tls1.3-sigalg-of-key-4.0.patch
+        # CMS with the provider, fixed in 4.1
+        git apply patches/openssl-cms-md_fetch-4.0.patch
+        git apply patches/openssl-cms-digest_name-4.0.patch
+        git apply patches/openssl-cms-null_digest-4.0.patch
+        git apply patches/openssl-cms-cipher_fetch-4.0.patch
+        # The same, not merged to OpenSSL (PR 30163)
+        git apply patches/openssl-cms-key_enc_algorithm-4.0.patch
+        git apply patches/openssl-cms-unprotected_attrs-4.0.patch
         ;;
 esac
 cd openssl
@@ -39,7 +63,20 @@ git describe --always --long
 
 PREFIX=$HOME/opt
 
-${SETARCH-} ./config shared -d --prefix=$PREFIX --libdir=lib --openssldir=$PREFIX ${USE_RPATH:+-Wl,-rpath=$PREFIX/lib}
+# Sanitizer jobs (ASAN env var set, value "-DASAN=1") need an instrumented
+# OpenSSL: otherwise the CLI cannot dlopen the instrumented provider module
+# ("undefined symbol: __asan_option_...").
+SANITIZER=
+if [ -n "${ASAN-}" ]; then
+    SANITIZER=enable-asan
+fi
+# The same for ThreadSanitizer (TSAN, "-DTSAN=1"): it has to see the locks
+# and the atomic operations of OpenSSL.
+if [ -n "${TSAN-}" ]; then
+    SANITIZER=-fsanitize=thread
+fi
+
+${SETARCH-} ./config shared -d $SANITIZER --prefix=$PREFIX --libdir=lib --openssldir=$PREFIX ${USE_RPATH:+-Wl,-rpath=$PREFIX/lib}
 ${SETARCH-} make -s -j$(nproc) build_libs
 ${SETARCH-} make -s -j$(nproc) build_programs
 make -s install_sw

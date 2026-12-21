@@ -120,6 +120,26 @@ static const unsigned char Em_ctr[] = {
     0x4e,0x98,0x11,0x0c,0x97,0xb7,0xb9,0x3c,0x3e,0x25,0x0d,0x93,0xd6,0xe8,0x5d,0x69,
     0x13,0x6d,0x86,0x88,0x07,0xb2,0xdb,0xef,0x56,0x8e,0xb6,0x80,0xab,0x52,0xa1,0x2d,
 };
+static const unsigned char Em_ecb[] = {
+    /* ECB test vectors from GOST R 34.13-2015  A.2.1 */
+    0x2b,0x07,0x3f,0x04,0x94,0xf3,0x72,0xa0,0xde,0x70,0xe7,0x15,0xd3,0x55,0x6e,0x48,
+    0x11,0xd8,0xd9,0xe9,0xea,0xcf,0xbc,0x1e,0x7c,0x68,0x26,0x09,0x96,0xc6,0x7e,0xfb,
+};
+/* RFC 8891 A.4 (GOST R 34.12-2015 A.2.4) */
+static const unsigned char Pm_block[] = {
+    0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10,
+};
+static const unsigned char Em_block[] = {
+    0x4e,0xe9,0x01,0xe5,0xc2,0xd8,0xca,0x3d,
+};
+/* CTR-ACPKM test vector from R 1323565.1.017-2018 A.1: the key is K and the
+ * plaintext is the first 56 bytes of P_acpkm */
+static const unsigned char Em_acpkm[] = {
+    0x2a,0xb8,0x1d,0xee,0xeb,0x1e,0x4c,0xab,0x68,0xe1,0x04,0xc4,0xbd,0x6b,0x94,0xea,
+    0xc7,0x2c,0x67,0xaf,0x6c,0x2e,0x5b,0x6b,0x0e,0xaf,0xb6,0x17,0x70,0xf1,0xb3,0x2e,
+    0xa1,0xae,0x71,0x14,0x9e,0xed,0x13,0x82,0xab,0xd4,0x67,0x18,0x06,0x72,0xec,0x6f,
+    0x84,0xa2,0xf1,0x5b,0x3f,0xca,0x72,0xc1,
+};
 static const unsigned char E_acpkm[] = {
     0xF1,0x95,0xD8,0xBE,0xC1,0x0E,0xD1,0xDB,0xD5,0x7B,0x5F,0xA2,0x40,0xBD,0xA1,0xB8,
     0x85,0xEE,0xE7,0x33,0xF6,0xA1,0x3E,0x5D,0xF3,0x3C,0xE4,0xB3,0x3C,0x45,0xDE,0xE4,
@@ -144,10 +164,10 @@ static const unsigned char E_acpkm_master[] = {
 };
 static const unsigned char P_acpkm_master[sizeof(E_acpkm_master)] = { 0 };
 /*
- * Other modes (ofb, cbc, cfb) is impossible to test to match GOST R
- * 34.13-2015 test vectors exactly, due to these vectors having exceeding
- * IV length value (m) = 256 bits, while openssl have hard-coded limit
- * of maximum IV length of 128 bits (EVP_MAX_IV_LENGTH).
+ * Other modes (ofb, cbc, cfb) cannot be tested here with the vectors of
+ * GOST R 34.13-2015 as they are: the IV has m = 256 bits, while openssl has
+ * a hard-coded limit of 128 bits (EVP_MAX_IV_LENGTH). test/07-standards.t
+ * splits these vectors into two messages with a usual IV.
  * Also, current grasshopper code having fixed IV length of 128 bits.
  *
  * Thus, new test vectors are generated with truncated 128-bit IV using
@@ -306,6 +326,34 @@ static struct testcase {
 	.size = sizeof(Pm),
 	.iv = iv_cbc,
 	.iv_size = sizeof(iv_cbc),
+    },
+    {
+	.algname = SN_magma_ecb,
+	.block = 8,
+	.plaintext = Pm_block,
+	.key = Km,
+	.expected = Em_block,
+	.size = sizeof(Pm_block),
+    },
+    {
+	.algname = SN_magma_ecb,
+	.block = 8,
+	.plaintext = Pm,
+	.key = Km,
+	.expected = Em_ecb,
+	.size = sizeof(Pm),
+    },
+    {
+	.algname = SN_magma_ctr_acpkm,
+	.block = 8,
+	.stream = 1,
+	.plaintext = P_acpkm,
+	.key = K,
+	.expected = Em_acpkm,
+	.size = sizeof(Em_acpkm),
+	.iv = iv_ctr,
+	.iv_size = sizeof(iv_ctr) / 2,
+	.acpkm = 128 / 8,
     },
     { 0 }
 };
@@ -511,6 +559,61 @@ static int test_stream(const EVP_CIPHER *type, const char *name,
     return ret;
 }
 
+static int set_key_mesh(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *type, int acpkm)
+{
+    if (!acpkm)
+        return 1;
+    if (EVP_CIPHER_get0_provider(type) != NULL) {
+        OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
+        size_t v = (size_t)acpkm;
+
+        params[0] = OSSL_PARAM_construct_size_t("key-mesh", &v);
+        return EVP_CIPHER_CTX_set_params(ctx, params);
+    }
+    return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_KEY_MESH, acpkm, NULL) > 0;
+}
+
+/*
+ * One context for several messages: an init with the key and IV starts a
+ * new message, also after one that ended in the middle of a block.
+ */
+static int test_reuse(const EVP_CIPHER *type, const char *name,
+    const unsigned char *pt, const unsigned char *key, const unsigned char *exp,
+    const size_t size, const unsigned char *iv, int acpkm)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    unsigned char *c = alloca(size);
+    int ret = 0, test;
+    int z, again;
+
+    OPENSSL_assert(ctx);
+    printf("Reuse of the context test [%s]\n", name);
+    for (z = 1; z < 20 && z < (int)size; z += 3) {
+        int outlen, tmplen;
+
+        T(EVP_CipherInit_ex(ctx, type, NULL, key, iv, 1));
+        T(set_key_mesh(ctx, type, acpkm));
+        T(EVP_CipherUpdate(ctx, c, &outlen, pt, z));
+        T(EVP_CipherFinal_ex(ctx, c + outlen, &tmplen));
+        /* the cipher given again, then only the key and IV */
+        for (again = 0; again < 2; again++) {
+            T(EVP_CipherInit_ex(ctx, again ? NULL : type, NULL, key, iv, 1));
+            T(set_key_mesh(ctx, type, acpkm));
+            memset(c, 0xff, size);
+            T(EVP_CipherUpdate(ctx, c, &outlen, pt, (int)size));
+            T(EVP_CipherFinal_ex(ctx, c + outlen, &tmplen));
+            test = outlen != (int)size || memcmp(c, exp, size);
+            printf("%c", test ? 'E' : '+');
+            ret |= test;
+        }
+    }
+    printf("\n");
+    TEST_ASSERT(ret);
+    EVP_CIPHER_CTX_free(ctx);
+
+    return ret;
+}
+
 static unsigned int expected_mode_for_cipher(const char *name)
 {
     if (strcmp(name, SN_id_Gost28147_89) == 0
@@ -520,7 +623,8 @@ static unsigned int expected_mode_for_cipher(const char *name)
         || strcmp(name, SN_gost89_cnt_12) == 0
         || strcmp(name, SN_grasshopper_ofb) == 0)
         return EVP_CIPH_OFB_MODE;
-    if (strcmp(name, SN_grasshopper_ecb) == 0)
+    if (strcmp(name, SN_grasshopper_ecb) == 0
+        || strcmp(name, SN_magma_ecb) == 0)
         return EVP_CIPH_ECB_MODE;
     if (strcmp(name, SN_gost89_cbc) == 0
         || strcmp(name, SN_grasshopper_cbc) == 0
@@ -528,6 +632,7 @@ static unsigned int expected_mode_for_cipher(const char *name)
         return EVP_CIPH_CBC_MODE;
     if (strcmp(name, SN_grasshopper_ctr) == 0
         || strcmp(name, SN_magma_ctr) == 0
+        || strcmp(name, SN_magma_ctr_acpkm) == 0
         || strcmp(name, SN_id_tc26_cipher_gostr3412_2015_kuznyechik_ctracpkm) == 0)
         return EVP_CIPH_CTR_MODE;
 
@@ -858,6 +963,82 @@ static int test_provider_padded_decrypt(const EVP_CIPHER *type, const char *name
     return ret;
 }
 
+/* Size of the MAC (imit) for the GOST TLS 1.2 stream cipher suites */
+static size_t tls_mac_size_for_cipher(const char *name)
+{
+    if (strcmp(name, SN_grasshopper_ctr) == 0
+        || strcmp(name, SN_id_tc26_cipher_gostr3412_2015_kuznyechik_ctracpkm) == 0)
+        return 16;
+    return 8;
+}
+
+/*
+ * Emulates the libssl record protection for Mac-then-encrypt stream
+ * ciphers: the MAC is encrypted as a tail of the record, on decryption
+ * the provider must cut it off the output and hand it over through the
+ * OSSL_CIPHER_PARAM_TLS_MAC (octet_ptr) parameter.
+ */
+static int test_provider_tls_mac(const EVP_CIPHER *type, const char *name,
+                                 const unsigned char *key,
+                                 const unsigned char *iv, size_t iv_size,
+                                 size_t mac_size)
+{
+    EVP_CIPHER_CTX *enc = NULL, *dec = NULL;
+    OSSL_PARAM params[2];
+    unsigned char rec[128];
+    unsigned char ct[128];
+    unsigned char *tls_mac = NULL;
+    int outl = 0, part = 0;
+    int ret = 0, test;
+    size_t i;
+
+    if (EVP_CIPHER_get0_provider(type) == NULL)
+        return 0;
+
+    T(mac_size > 0 && mac_size <= EVP_MAX_MD_SIZE);
+    T(sizeof(rec) >= sizeof(P) + mac_size);
+    memcpy(rec, P, sizeof(P));
+    for (i = 0; i < mac_size; i++)
+        rec[sizeof(P) + i] = (unsigned char)(0xa0 + i);
+
+    printf("Provider tls-mac test [%s]: ", name);
+
+    enc = EVP_CIPHER_CTX_new();
+    dec = EVP_CIPHER_CTX_new();
+    T(enc != NULL && dec != NULL);
+
+    /* libssl sets tls-mac-size on both directions */
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_TLS_MAC_SIZE, &mac_size);
+    params[1] = OSSL_PARAM_construct_end();
+
+    T(EVP_CipherInit_ex(enc, type, NULL, key, iv, 1));
+    T(EVP_CIPHER_CTX_set_params(enc, params));
+    /* Nothing must be cut off the output while encrypting */
+    T(EVP_EncryptUpdate(enc, ct, &outl, rec, (int)(sizeof(P) + mac_size)));
+    TEST_ASSERT((size_t)outl != sizeof(P) + mac_size);
+    ret |= test;
+
+    T(EVP_CipherInit_ex(dec, type, NULL, key, iv, 0));
+    T(EVP_CIPHER_CTX_set_params(dec, params));
+    T(EVP_DecryptUpdate(dec, ct, &part, ct, outl));
+    /* The plaintext must come out without the MAC tail */
+    TEST_ASSERT((size_t)part != sizeof(P) || memcmp(ct, P, sizeof(P)) != 0);
+    ret |= test;
+
+    params[0] = OSSL_PARAM_construct_octet_ptr(OSSL_CIPHER_PARAM_TLS_MAC,
+                                               (void **)&tls_mac, mac_size);
+    params[1] = OSSL_PARAM_construct_end();
+    T(EVP_CIPHER_CTX_get_params(dec, params));
+    T(params[0].return_size == mac_size);
+    TEST_ASSERT(tls_mac == NULL
+                || memcmp(tls_mac, rec + sizeof(P), mac_size) != 0);
+    ret |= test;
+
+    EVP_CIPHER_CTX_free(enc);
+    EVP_CIPHER_CTX_free(dec);
+    return ret;
+}
+
 int engine_is_available(const char *name)
 {
 #if HAVE_ENGINE
@@ -953,6 +1134,10 @@ int main(int argc, char **argv)
 	    ret |= test_stream(ciph, t->algname,
 		t->plaintext, t->key, t->expected, t->size,
 		t->iv, t->iv_size, t->acpkm);
+	if (EVP_CIPHER_get_mode(ciph) == EVP_CIPH_CTR_MODE)
+	    ret |= test_reuse(ciph, t->algname,
+		t->plaintext, t->key, t->expected, t->size,
+		t->iv, t->acpkm);
         if (EVP_CIPHER_get0_provider(ciph) != NULL) {
             ret |= test_provider_mode_param(ciph, t->algname,
                                             expected_mode_for_cipher(t->algname));
@@ -963,6 +1148,10 @@ int main(int argc, char **argv)
             }
             ret |= test_provider_padded_decrypt(ciph, t->algname, t->block,
                                                 t->key, t->iv);
+            if (t->stream || strcmp(t->algname, SN_magma_ctr) == 0)
+                ret |= test_provider_tls_mac(ciph, t->algname, t->key,
+                                             t->iv, t->iv_size,
+                                             tls_mac_size_for_cipher(t->algname));
         }
         ret |= test_engine_asn1_acpkm_reinit(ciph, t->algname, t->key, t->iv);
 

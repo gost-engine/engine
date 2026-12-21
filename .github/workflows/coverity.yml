@@ -10,13 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ github.repository_owner == 'gost-engine' || github.event_name == 'workflow_dispatch' }}
     env:
-      OPENSSL_BRANCH: openssl-3.6.0
+      OPENSSL_BRANCH: openssl-3.5.10
       USE_RPATH: yes
       PATCH_OPENSSL: 1
       GOST_PROVIDER_ENABLE_ONLINE_TESTS: 0
+      GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
       with:
            submodules: true
 

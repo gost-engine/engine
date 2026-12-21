@@ -275,6 +275,12 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		  goto err;
   }
 
+	/* It is optional in CMS; the IV of the key wrap starts at the byte 24 */
+	if (ukm == NULL || ASN1_STRING_length(ukm) != 32) {
+		GOSTerr(GOST_F_GOST_CMS_SET_KARI_SHARED_INFO, GOST_R_UKM_NOT_SET);
+		goto err;
+	}
+
 	if (EVP_PKEY_CTX_ctrl(pctx, -1, -1, EVP_PKEY_CTRL_SET_IV,
 		ASN1_STRING_length(ukm), (void *)ASN1_STRING_get0_data(ukm)) <= 0)
 			goto err;
@@ -283,6 +289,10 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		const ASN1_OBJECT *paobj = NULL;
 		int ptype = 0;
 		const void *param = NULL;
+		ASN1_OBJECT *aobj = NULL;
+		void *pval = NULL;
+		unsigned char *penc = NULL;
+		int penclen = ASN1_STRING_length(pubkey);
 
 		peer_key = EVP_PKEY_new();
 		tmp = X509_PUBKEY_new();
@@ -294,10 +304,29 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 
 		X509_ALGOR_get0(&paobj, &ptype, &param, pubalg);
 
-		if (X509_PUBKEY_set0_param(tmp, (ASN1_OBJECT *)paobj,
-			ptype, (void *)param,
-			(unsigned char *)ASN1_STRING_get0_data(pubkey),
-			ASN1_STRING_length(pubkey) ) == 0) {
+		/*
+		 * tmp gets copies: X509_PUBKEY_set0_param() takes what it is
+		 * given, and the originator key belongs to the CMS structure
+		 */
+		aobj = OBJ_dup(paobj);
+		if (ptype == V_ASN1_SEQUENCE)
+			pval = ASN1_STRING_dup(param);
+		else if (ptype == V_ASN1_OBJECT)
+			pval = OBJ_dup(param);
+		else if (ptype != V_ASN1_UNDEF && ptype != V_ASN1_NULL)
+			ptype = -1;
+		if (penclen > 0)
+			penc = OPENSSL_memdup(ASN1_STRING_get0_data(pubkey), penclen);
+		if (aobj == NULL || ptype == -1 || (param != NULL && pval == NULL)
+			|| penc == NULL
+			|| X509_PUBKEY_set0_param(tmp, aobj, ptype, pval,
+			                          penc, penclen) == 0) {
+				ASN1_OBJECT_free(aobj);
+				if (ptype == V_ASN1_SEQUENCE)
+					ASN1_STRING_free(pval);
+				else if (ptype == V_ASN1_OBJECT)
+					ASN1_OBJECT_free(pval);
+				OPENSSL_free(penc);
 				GOSTerr(GOST_F_GOST_CMS_SET_KARI_SHARED_INFO, GOST_R_PUBLIC_KEY_UNDEFINED);
 				goto err;
 		}
@@ -326,9 +355,8 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 	ret = 1;
 err:
 	EVP_PKEY_free(peer_key);
-	if (ret == 0) {
-		X509_PUBKEY_free(tmp);
-	}
+	X509_PUBKEY_free(tmp);
+	OPENSSL_cleanse(shared_key, sizeof(shared_key));
 
 	return ret;
 }
@@ -707,13 +735,25 @@ void pkey_free_gost_ec(EVP_PKEY *key)
 }
 
 /* ------------------ private key functions  -----------------------------*/
+/* A little-endian secret number, BN_lebin2bn() does not free |bn| on an error */
+static BIGNUM *secret_lebin2bn(const unsigned char *buf, int len)
+{
+    BIGNUM *bn = BN_secure_new();
+
+    if (bn != NULL && BN_lebin2bn(buf, len, bn) == NULL) {
+        BN_clear_free(bn);
+        bn = NULL;
+    }
+    return bn;
+}
+
 static BIGNUM *internal_unmask_priv_key(const EC_KEY *key_ptr,
                                         const unsigned char *buf, int len, int num_masks)
 {
     BIGNUM *pknum_masked = NULL, *q = NULL;
     const EC_GROUP *group = (key_ptr) ? EC_KEY_get0_group(key_ptr) : NULL;
 
-    pknum_masked = BN_lebin2bn(buf, len, BN_secure_new());
+    pknum_masked = secret_lebin2bn(buf, len);
     if (!pknum_masked)
         return NULL;
 
@@ -725,19 +765,24 @@ static BIGNUM *internal_unmask_priv_key(const EC_KEY *key_ptr,
 
         q = BN_new();
         if (!q || !group || EC_GROUP_get_order(group, q, NULL) <= 0) {
-            BN_free(pknum_masked);
+            BN_clear_free(pknum_masked);
             pknum_masked = NULL;
             goto end;
         }
 
         for (; p != buf; p -= len) {
-            BIGNUM *mask = BN_lebin2bn(p, len, BN_secure_new());
+            BIGNUM *mask = secret_lebin2bn(p, len);
             BN_CTX *ctx = BN_CTX_secure_new();
-
-            BN_mod_mul(pknum_masked, pknum_masked, mask, q, ctx);
+            int ok = mask != NULL && ctx != NULL
+                && BN_mod_mul(pknum_masked, pknum_masked, mask, q, ctx);
 
             BN_CTX_free(ctx);
-            BN_free(mask);
+            BN_clear_free(mask);
+            if (!ok) {
+                BN_clear_free(pknum_masked);
+                pknum_masked = NULL;
+                goto end;
+            }
         }
     }
 
@@ -768,6 +813,12 @@ int internal_priv_decode(EC_KEY *ec, int *key_type,
         return 0;
     expected_key_len = internal_pkey_bits(*key_type) > 0 ? internal_pkey_bits(*key_type) / 8 : 0;
     if (expected_key_len == 0) {
+        GOSTerr(GOST_F_PRIV_DECODE_GOST, EVP_R_DECODE_ERROR);
+        return 0;
+    }
+
+    /* Zero is a multiple of the length too: there would be no key to read */
+    if (priv_len <= 0) {
         GOSTerr(GOST_F_PRIV_DECODE_GOST, EVP_R_DECODE_ERROR);
         return 0;
     }
@@ -808,7 +859,7 @@ int internal_priv_decode(EC_KEY *ec, int *key_type,
         }
 
         priv_len = ASN1_STRING_length(mgk->masked_priv_key);
-        if (priv_len % expected_key_len) {
+        if (priv_len <= 0 || priv_len % expected_key_len) {
             MASKED_GOST_KEY_free(mgk);
             GOSTerr(GOST_F_PRIV_DECODE_GOST, EVP_R_DECODE_ERROR);
             return 0;
@@ -867,18 +918,18 @@ int internal_priv_encode(PKCS8_PRIV_KEY_INFO *p8, EC_KEY *ec, int key_type)
         return 0;
 
     key_len = (key_len < 0) ? 0 : key_len / 8;
-    if (key_len == 0 || !(buf = OPENSSL_secure_malloc(key_len))) {
+    if (key_len == 0 || !(buf = OPENSSL_malloc(key_len))) {
         return 0;
     }
 
     if (!store_bignum(EC_KEY_get0_private_key(ec), buf, key_len)) {
-        OPENSSL_secure_free(buf);
+        OPENSSL_clear_free(buf, key_len);
         return 0;
     }
 
     params = internal_encode_algor_params(ec, key_type);
     if (!params) {
-        OPENSSL_secure_free(buf);
+        OPENSSL_clear_free(buf, key_len);
         return 0;
     }
 
@@ -894,21 +945,29 @@ int internal_priv_encode(PKCS8_PRIV_KEY_INFO *p8, EC_KEY *ec, int key_type)
         int priv_len = 0;
         unsigned char *priv_buf = NULL;
         if (!octet || !ASN1_OCTET_STRING_set(octet, buf, key_len)) {
-            ASN1_STRING_free(octet);
+            ASN1_STRING_clear_free(octet);
             ASN1_STRING_free(params);
-            OPENSSL_secure_free(buf);
+            OPENSSL_clear_free(buf, key_len);
             return 0;
         }
         priv_len = i2d_ASN1_OCTET_STRING(octet, &priv_buf);
-        ASN1_STRING_free(octet);
-        OPENSSL_secure_free(buf);
-
-        return PKCS8_pkey_set0(p8, algobj, 0, V_ASN1_SEQUENCE, params,
-                               priv_buf, priv_len);
+        ASN1_STRING_clear_free(octet);
+        OPENSSL_clear_free(buf, key_len);
+        if (priv_len <= 0) {
+            ASN1_STRING_free(params);
+            return 0;
+        }
+        buf = priv_buf;
+        key_len = priv_len;
     }
 
-    return PKCS8_pkey_set0(p8, algobj, 0, V_ASN1_SEQUENCE, params,
-                           buf, key_len);
+    /* |p8| frees |buf| with OPENSSL_free(), it cannot be secure memory */
+    if (!PKCS8_pkey_set0(p8, algobj, 0, V_ASN1_SEQUENCE, params, buf, key_len)) {
+        ASN1_STRING_free(params);
+        OPENSSL_clear_free(buf, key_len);
+        return 0;
+    }
+    return 1;
 }
 
 int priv_encode_gost(PKCS8_PRIV_KEY_INFO *p8, const EVP_PKEY *pk)
@@ -1150,7 +1209,8 @@ int internal_pub_decode_ec(EC_KEY *ec, int *key_type, X509_ALGOR *palg,
         goto ret;
     }
     pub_key = EC_POINT_new(group);
-    if (!EC_POINT_set_affine_coordinates(group, pub_key, X, Y, NULL)) {
+    if (!pub_key
+        || !EC_POINT_set_affine_coordinates(group, pub_key, X, Y, NULL)) {
         GOSTerr(GOST_F_PUB_DECODE_GOST_EC, ERR_R_EC_LIB);
         goto ret;
     }

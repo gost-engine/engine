@@ -45,7 +45,14 @@ static int pkcs8_write_bio_pem(BIO *bio, void *st)
 
 static int pkcs8_write_bio_der(BIO *bio, void *st)
 {
-    return i2d_PKCS8_PRIV_KEY_INFO_bio(bio, (PKCS8_PRIV_KEY_INFO *)st);
+    /* i2d_PKCS8_PRIV_KEY_INFO_bio() leaves the key in the memory it frees */
+    unsigned char *der = NULL;
+    int len = i2d_PKCS8_PRIV_KEY_INFO((PKCS8_PRIV_KEY_INFO *)st, &der);
+    int ok = len > 0 && BIO_write(bio, der, len) == len;
+
+    if (len > 0)
+        OPENSSL_clear_free(der, len);
+    return ok;
 }
 
 static void pkcs8_free_wrapper(void *st)

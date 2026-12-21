@@ -10,6 +10,7 @@
 
 #include "gost89.h"
 #include "gosthash.h"
+#include "gosthash_hw.h"
 
 /*
  * Use OPENSSL_malloc for memory allocation if compiled with
@@ -38,48 +39,148 @@ static void swap_bytes(byte * w, byte * k)
 
 }
 
-/* was A_A */
-static void circle_xor8(const byte * w, byte * k)
+/*
+ * 32-byte blocks are handled as 4 64-bit words below: the words are only
+ * moved and xored, so the byte order inside them does not matter
+ */
+
+/* was A_A: (y4, y3, y2, y1) -> (y1 ^ y2, y4, y3, y2), w and k may be the same */
+static void circle_xor8(const unsigned long long *w, unsigned long long *k)
 {
-    byte buf[8];
-    int i;
-    memcpy(buf, w, 8);
-    memmove(k, w + 8, 24);
-    for (i = 0; i < 8; i++)
-        k[i + 24] = buf[i] ^ k[i];
+    unsigned long long t = w[0] ^ w[1];
+
+    k[0] = w[1];
+    k[1] = w[2];
+    k[2] = w[3];
+    k[3] = t;
 }
 
-/* was R_R */
-static void transform_3(byte * data)
+/* Constant C3, xored to the third key */
+static const byte gost_hash_c3[32] = {
+    0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff,
+    0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00,
+    0x00, 0xff, 0xff, 0x00, 0xff, 0x00, 0x00, 0xff,
+    0xff, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0xff
+};
+
+/* was R_R, psi: 74 steps of it are combined into precomputed tables */
+/*
+ * Output transform H' = psi^61(H ^ psi(M ^ psi^12(S))) is linear over 16-bit
+ * words, so H' = psi^61(H) ^ psi^62(M) ^ psi^74(S). gost_hash_psi[x][j][q]
+ * selects output words 4q..4q+3 (16 bits each, bits 16i..16i+15 for word
+ * 4q+i) which input word j of x (0: H, 1: M, 2: S) contributes to.
+ */
+const unsigned long long gost_hash_psi[3][16][4] = {
+    {   /* H: psi^61 */
+        {0xFFFF0000FFFF0000ULL, 0xFFFF0000FFFFFFFFULL, 0xFFFF000000000000ULL, 0x0000FFFF0000FFFFULL},
+        {0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFF00000000ULL, 0xFFFF00000000FFFFULL, 0xFFFFFFFFFFFF0000ULL},
+        {0x0000FFFF00000000ULL, 0x00000000FFFF0000ULL, 0xFFFF0000FFFFFFFFULL, 0xFFFF000000000000ULL},
+        {0x00000000FFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL, 0x0000FFFF00000000ULL},
+        {0x0000FFFFFFFF0000ULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFFFFFF0000FFFFULL, 0xFFFF00000000FFFFULL},
+        {0xFFFFFFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFFFFFFULL, 0x00000000FFFFFFFFULL},
+        {0xFFFF000000000000ULL, 0xFFFF00000000FFFFULL, 0x0000FFFFFFFFFFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0x000000000000FFFFULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL},
+        {0x00000000FFFF0000ULL, 0x0000FFFFFFFF0000ULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFFFFFF0000FFFFULL},
+        {0x0000FFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFFFFFFULL},
+        {0xFFFF00000000FFFFULL, 0xFFFF000000000000ULL, 0xFFFF00000000FFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0x00000000FFFFFFFFULL, 0x000000000000FFFFULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL},
+        {0xFFFFFFFF00000000ULL, 0xFFFF00000000FFFFULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFF0000FFFFFFFFULL},
+        {0xFFFF00000000FFFFULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFF0000FFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0x00000000FFFFFFFFULL, 0x0000FFFFFFFFFFFFULL, 0xFFFF0000FFFF0000ULL, 0xFFFFFFFFFFFFFFFFULL},
+        {0xFFFFFFFF0000FFFFULL, 0x0000FFFF0000FFFFULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFF0000ULL},
+    },
+    {   /* M: psi^62 */
+        {0xFFFFFFFF0000FFFFULL, 0x0000FFFF0000FFFFULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFF0000ULL},
+        {0x0000FFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL, 0x0000FFFF00000000ULL, 0xFFFFFFFFFFFFFFFFULL},
+        {0x00000000FFFF0000ULL, 0xFFFF00000000FFFFULL, 0x0000FFFF0000FFFFULL, 0x0000FFFF00000000ULL},
+        {0xFFFF00000000FFFFULL, 0x0000FFFFFFFFFFFFULL, 0x0000FFFFFFFFFFFFULL, 0x00000000FFFF0000ULL},
+        {0x00000000FFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL, 0x0000FFFF00000000ULL},
+        {0x0000FFFFFFFF0000ULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFFFFFF0000FFFFULL, 0xFFFF00000000FFFFULL},
+        {0xFFFFFFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFFFFFFULL, 0x00000000FFFFFFFFULL},
+        {0xFFFF000000000000ULL, 0xFFFF00000000FFFFULL, 0x0000FFFFFFFFFFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0x000000000000FFFFULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL},
+        {0x00000000FFFF0000ULL, 0x0000FFFFFFFF0000ULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFFFFFF0000FFFFULL},
+        {0x0000FFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFFFFFF00000000ULL, 0xFFFF0000FFFFFFFFULL},
+        {0xFFFF00000000FFFFULL, 0xFFFF000000000000ULL, 0xFFFF00000000FFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0xFFFFFFFFFFFF0000ULL, 0x0000FFFF00000000ULL, 0xFFFFFFFFFFFFFFFFULL, 0x0000FFFF0000FFFFULL},
+        {0xFFFFFFFF00000000ULL, 0xFFFF00000000FFFFULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFF0000FFFFFFFFULL},
+        {0xFFFF00000000FFFFULL, 0x00000000FFFFFFFFULL, 0xFFFFFFFF0000FFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0xFFFFFFFFFFFF0000ULL, 0x00000000FFFF0000ULL, 0x0000FFFFFFFF0000ULL, 0x0000FFFF0000FFFFULL},
+    },
+    {   /* S: psi^74 */
+        {0xFFFF0000FFFF0000ULL, 0xFFFFFFFF00000000ULL, 0x000000000000FFFFULL, 0x00000000FFFFFFFFULL},
+        {0xFFFFFFFFFFFFFFFFULL, 0x0000FFFF0000FFFFULL, 0x00000000FFFF0000ULL, 0x0000FFFF0000FFFFULL},
+        {0x0000FFFF00000000ULL, 0x0000FFFFFFFFFFFFULL, 0x0000FFFF0000FFFFULL, 0xFFFF00000000FFFFULL},
+        {0x00000000FFFF0000ULL, 0x00000000FFFF0000ULL, 0xFFFF0000FFFFFFFFULL, 0x000000000000FFFFULL},
+        {0x0000FFFF00000000ULL, 0x0000FFFF00000000ULL, 0x0000FFFFFFFF0000ULL, 0x00000000FFFFFFFFULL},
+        {0xFFFF00000000FFFFULL, 0xFFFF000000000000ULL, 0xFFFFFFFF00000000ULL, 0x0000FFFFFFFF0000ULL},
+        {0x00000000FFFFFFFFULL, 0x000000000000FFFFULL, 0xFFFF00000000FFFFULL, 0xFFFFFFFF0000FFFFULL},
+        {0x0000FFFFFFFFFFFFULL, 0x00000000FFFF0000ULL, 0x00000000FFFF0000ULL, 0xFFFF0000FFFFFFFFULL},
+        {0xFFFFFFFFFFFF0000ULL, 0x0000FFFF00000000ULL, 0x0000FFFF00000000ULL, 0x0000FFFFFFFF0000ULL},
+        {0xFFFFFFFF0000FFFFULL, 0xFFFF00000000FFFFULL, 0xFFFF000000000000ULL, 0xFFFFFFFF00000000ULL},
+        {0xFFFF0000FFFFFFFFULL, 0x00000000FFFFFFFFULL, 0x000000000000FFFFULL, 0xFFFF00000000FFFFULL},
+        {0x0000FFFFFFFFFFFFULL, 0x0000FFFFFFFFFFFFULL, 0x00000000FFFF0000ULL, 0x00000000FFFF0000ULL},
+        {0x0000FFFF0000FFFFULL, 0x00000000FFFF0000ULL, 0x0000FFFF0000FFFFULL, 0x0000FFFFFFFFFFFFULL},
+        {0xFFFF0000FFFFFFFFULL, 0x0000FFFF00000000ULL, 0xFFFF0000FFFF0000ULL, 0xFFFFFFFFFFFF0000ULL},
+        {0x0000FFFFFFFFFFFFULL, 0xFFFF00000000FFFFULL, 0x0000FFFF00000000ULL, 0xFFFFFFFF0000FFFFULL},
+        {0x0000FFFF0000FFFFULL, 0xFFFFFFFFFFFF0000ULL, 0xFFFF000000000000ULL, 0xFFFF00000000FFFFULL},
+    },
+};
+
+/* H = psi^61(H ^ psi(M ^ psi^12(S))) */
+static void psi_transform(byte * H, const byte * M, const byte * S)
 {
-    unsigned short int acc;
-    acc = (data[0] ^ data[2] ^ data[4] ^ data[6] ^ data[24] ^ data[30]) |
-        ((data[1] ^ data[3] ^ data[5] ^ data[7] ^ data[25] ^ data[31]) << 8);
-    memmove(data, data + 2, 30);
-    data[30] = acc & 0xff;
-    data[31] = acc >> 8;
+    unsigned long long o[4] = { 0, 0, 0, 0 };
+    const byte *in[3];
+    int x, j, q;
+
+    in[0] = H;
+    in[1] = M;
+    in[2] = S;
+    for (x = 0; x < 3; x++) {
+        for (j = 0; j < 16; j++) {
+            /* 16-bit word j repeated in 4 positions */
+            unsigned long long w =
+                (in[x][2 * j] | (in[x][2 * j + 1] << 8)) * 0x0001000100010001ULL;
+
+            for (q = 0; q < 4; q++)
+                o[q] ^= w & gost_hash_psi[x][j][q];
+        }
+    }
+    for (q = 0; q < 4; q++) {
+        for (j = 0; j < 4; j++) {
+            H[8 * q + 2 * j] = (byte)(o[q] >> (16 * j));
+            H[8 * q + 2 * j + 1] = (byte)(o[q] >> (16 * j + 8));
+        }
+    }
 }
+
 
 /* Adds blocks of N bytes modulo 2**(8*n). Returns carry*/
 static int add_blocks(int n, byte * left, const byte * right)
 {
-    int i;
+    int i, j;
     int carry = 0;
-    for (i = 0; i < n; i++) {
+
+    /* 8 bytes (little-endian) at a time */
+    for (i = 0; i + 8 <= n; i += 8) {
+        unsigned long long a = 0, b = 0, sum;
+
+        for (j = 7; j >= 0; j--) {
+            a = a << 8 | left[i + j];
+            b = b << 8 | right[i + j];
+        }
+        sum = a + b + carry;
+        carry = carry ? sum <= a : sum < a;
+        for (j = 0; j < 8; j++)
+            left[i + j] = (byte)(sum >> (8 * j));
+    }
+    for (; i < n; i++) {
         int sum = (int)left[i] + (int)right[i] + carry;
         left[i] = sum & 0xff;
         carry = sum >> 8;
     }
     return carry;
-}
-
-/* Xor two sequences of bytes */
-static void xor_blocks(byte * result, const byte * a, const byte * b,
-                       size_t len)
-{
-    size_t i;
-    for (i = 0; i < len; i++)
-        result[i] = a[i] ^ b[i];
 }
 
 /*
@@ -88,61 +189,53 @@ static void xor_blocks(byte * result, const byte * a, const byte * b,
  */
 static int hash_step(gost_ctx * c, byte * H, const byte * M)
 {
-    byte U[32], W[32], V[32], S[32], Key[32];
+    unsigned long long h[4], m[4], u[4], v[4], w[4], c3[4];
+    byte W[32], Key[4 * 32], S[32];
     int i;
+    const GOSTHASH_HW *hw;
+
+    memcpy(h, H, 32);
+    memcpy(m, M, 32);
+    memcpy(c3, gost_hash_c3, 32);
     /* Compute first key */
-    xor_blocks(W, H, M, 32);
+    for (i = 0; i < 4; i++)
+        w[i] = h[i] ^ m[i];
+    memcpy(W, w, 32);
     swap_bytes(W, Key);
-    /* Encrypt first 8 bytes of H with first key */
-    gost_enc_with_key(c, Key, H, S);
     /* Compute second key */
-    circle_xor8(H, U);
-    circle_xor8(M, V);
-    circle_xor8(V, V);
-    xor_blocks(W, U, V, 32);
-    swap_bytes(W, Key);
-    /* encrypt second 8 bytes of H with second key */
-    gost_enc_with_key(c, Key, H + 8, S + 8);
-    /* compute third key */
-    circle_xor8(U, U);
-    U[31] = ~U[31];
-    U[29] = ~U[29];
-    U[28] = ~U[28];
-    U[24] = ~U[24];
-    U[23] = ~U[23];
-    U[20] = ~U[20];
-    U[18] = ~U[18];
-    U[17] = ~U[17];
-    U[14] = ~U[14];
-    U[12] = ~U[12];
-    U[10] = ~U[10];
-    U[8] = ~U[8];
-    U[7] = ~U[7];
-    U[5] = ~U[5];
-    U[3] = ~U[3];
-    U[1] = ~U[1];
-    circle_xor8(V, V);
-    circle_xor8(V, V);
-    xor_blocks(W, U, V, 32);
-    swap_bytes(W, Key);
-    /* encrypt third 8 bytes of H with third key */
-    gost_enc_with_key(c, Key, H + 16, S + 16);
+    circle_xor8(h, u);
+    circle_xor8(m, v);
+    circle_xor8(v, v);
+    for (i = 0; i < 4; i++)
+        w[i] = u[i] ^ v[i];
+    memcpy(W, w, 32);
+    swap_bytes(W, Key + 32);
+    /* Compute third key */
+    circle_xor8(u, u);
+    for (i = 0; i < 4; i++)
+        u[i] ^= c3[i];
+    circle_xor8(v, v);
+    circle_xor8(v, v);
+    for (i = 0; i < 4; i++)
+        w[i] = u[i] ^ v[i];
+    memcpy(W, w, 32);
+    swap_bytes(W, Key + 64);
     /* Compute fourth key */
-    circle_xor8(U, U);
-    circle_xor8(V, V);
-    circle_xor8(V, V);
-    xor_blocks(W, U, V, 32);
-    swap_bytes(W, Key);
-    /* Encrypt last 8 bytes with fourth key */
-    gost_enc_with_key(c, Key, H + 24, S + 24);
-    for (i = 0; i < 12; i++)
-        transform_3(S);
-    xor_blocks(S, S, M, 32);
-    transform_3(S);
-    xor_blocks(S, S, H, 32);
-    for (i = 0; i < 61; i++)
-        transform_3(S);
-    memcpy(H, S, 32);
+    circle_xor8(u, u);
+    circle_xor8(v, v);
+    circle_xor8(v, v);
+    for (i = 0; i < 4; i++)
+        w[i] = u[i] ^ v[i];
+    memcpy(W, w, 32);
+    swap_bytes(W, Key + 96);
+    /* Encrypt the 4 parts of H with the 4 keys */
+    gost_enc4_with_keys(c, Key, H, S);
+    /* Mix */
+    hw = gosthash_hw();
+    if (hw != NULL)
+        hw->psi_transform(H, M, S);
+    else
+        psi_transform(H, M, S);
     return 1;
 }
 

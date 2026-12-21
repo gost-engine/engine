@@ -5,6 +5,14 @@
 
 #define PARAMSET_NID "paramset_nid"
 
+/*
+ * The name of the only signature scheme of TLS 1.3 that the key may be used
+ * with. It is added by the patches to OpenSSL, libssl checks it if it signs.
+ */
+#ifndef OSSL_PKEY_PARAM_TLS_SIGALG
+# define OSSL_PKEY_PARAM_TLS_SIGALG "tls-sigalg"
+#endif
+
 #define GOST_MAX(X, Y) ((X) > (Y) ? (X) : (Y))
 
 /*
@@ -30,6 +38,7 @@ static OSSL_FUNC_keymgmt_query_operation_name_fn keymgmt_gost2012_512_operation_
 static OSSL_FUNC_keymgmt_validate_fn keymgmt_validate;
 
 typedef struct gost_gen_ctx_st {
+    OSSL_LIB_CTX *rand_libctx;
     int type;
     int sign_param_nid;
     int selection;
@@ -61,9 +70,14 @@ static const char *keymgmt_gost2012_512_operation_name(int operation_id)
 
 static const char *keymgmt_gost2001_operation_name(int operation_id)
 {
-    if (operation_id == OSSL_OP_SIGNATURE)
+    switch (operation_id) {
+    case OSSL_OP_SIGNATURE:
         return SN_id_GostR3410_2001;
-    return NULL;
+    case OSSL_OP_KEYEXCH:
+        return "ECDHE";
+    default:
+        return NULL;
+    }
 }
 
 static void *keymgmt_new(void *vprovctx, int type)
@@ -145,7 +159,7 @@ static void keymgmt_gen_cleanup(void *genctx)
     OPENSSL_free(gctx);
 }
 
-void *keymgmt_gen_init(int selection, const OSSL_PARAM params[], int type)
+void *keymgmt_gen_init(void *provctx, int selection, const OSSL_PARAM params[], int type)
 {
     if (!FLAGS_INTERSECT(selection, OSSL_KEYMGMT_SELECT_ALL))
         return NULL;
@@ -159,6 +173,7 @@ void *keymgmt_gen_init(int selection, const OSSL_PARAM params[], int type)
         return NULL;
 
     gctx->type = type;
+    gctx->rand_libctx = ((PROV_CTX *)provctx)->rand_libctx;
     gctx->selection = selection;
     gctx->sign_param_nid = NID_undef;
 
@@ -196,7 +211,7 @@ static void *keymgmt_gen(void *genctx, OSSL_CALLBACK *osslcb, void *cbarg)
         goto end;
 
     if (FLAGS_CONTAIN(gctx->selection, OSSL_KEYMGMT_SELECT_PRIVATE_KEY)
-        && !gost_ec_keygen(key_data->ec))
+        && !gost_ec_keygen(gctx->rand_libctx, key_data->ec))
         goto end;
 
     return key_data;
@@ -351,6 +366,7 @@ static const OSSL_PARAM known_gettable_params[] = {
     OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),
     OSSL_PARAM_int(OSSL_PKEY_PARAM_SECURITY_BITS, NULL),
     OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_TLS_SIGALG, NULL, 0),
     OSSL_PARAM_END
 };
 
@@ -450,6 +466,62 @@ static int get_default_digest_name(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
     return OSSL_PARAM_set_utf8_string(p, digest);
 }
 
+/*
+ * RFC 9367, 5.2: each signature scheme has its curve. The curves of RFC 4357
+ * have several identifiers. The name is empty for a curve without a scheme.
+ * The parameter is not set for the keys of GOST R 34.10-2001.
+ */
+static int get_tls_sigalg(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
+{
+    const char *name;
+
+    if ((key_data->type != NID_id_GostR3410_2012_256
+         && key_data->type != NID_id_GostR3410_2012_512)
+        || key_data->ec == NULL)
+        return 1;
+
+    switch (EC_GROUP_get_curve_name(EC_KEY_get0_group(key_data->ec))) {
+    case NID_id_tc26_gost_3410_2012_256_paramSetA:
+        name = "gostr34102012_256a";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetB:
+    case NID_id_GostR3410_2001_CryptoPro_A_ParamSet:
+    case NID_id_GostR3410_2001_CryptoPro_XchA_ParamSet:
+        name = "gostr34102012_256b";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetC:
+    case NID_id_GostR3410_2001_CryptoPro_B_ParamSet:
+        name = "gostr34102012_256c";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_256_paramSetD:
+    case NID_id_GostR3410_2001_CryptoPro_C_ParamSet:
+    case NID_id_GostR3410_2001_CryptoPro_XchB_ParamSet:
+        name = "gostr34102012_256d";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetA:
+        name = "gostr34102012_512a";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetB:
+        name = "gostr34102012_512b";
+        break;
+
+    case NID_id_tc26_gost_3410_2012_512_paramSetC:
+        name = "gostr34102012_512c";
+        break;
+
+    default:
+        name = "";
+        break;
+    }
+
+    return OSSL_PARAM_set_utf8_string(p, name);
+}
+
 static int get_max_size(const GOST_KEY_DATA *key_data, OSSL_PARAM *p)
 {
     int max_signature_size =  gost_get_max_signature_size(key_data);
@@ -490,6 +562,10 @@ static int keymgmt_get_params(void *key, OSSL_PARAM params[])
 
     p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MANDATORY_DIGEST);
     if (p && !get_default_digest_name(key_data, p))
+        return 0;
+
+    p = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_TLS_SIGALG);
+    if (p && !get_tls_sigalg(key_data, p))
         return 0;
 
     return 1;
@@ -757,7 +833,7 @@ typedef void (*fptr_t)(void);
     static OSSL_FUNC_keymgmt_gen_init_fn alg##_gen_init;                                       \
     static void *alg##_gen_init(void *provctx, int selection, const OSSL_PARAM params[])       \
     {                                                                                          \
-        return keymgmt_gen_init(selection, params, type);                                      \
+        return keymgmt_gen_init(provctx, selection, params, type);                             \
     }                                                                                          \
     static OSSL_FUNC_keymgmt_new_fn alg##_new;                                                 \
     static void *alg##_new(void *provctx)                                                      \
@@ -801,5 +877,13 @@ const OSSL_ALGORITHM GOST_prov_keymgmt[] = {
     { ALG_NAME_GOST2001DH, NULL, id_gost2001dh_keymgmt_functions },
     { ALG_NAME_GOST2012_256, NULL, id_gost2012_256_keymgmt_functions },
     { ALG_NAME_GOST2012_512, NULL, id_gost2012_512_keymgmt_functions },
+    { ALG_NAME_GOST_MAC, NULL, id_gost_mac_keymgmt_mac_functions,
+      "Keymgmt for gost-mac key" },
+    { ALG_NAME_GOST12_MAC, NULL, id_gost_mac_12_keymgmt_mac_functions,
+      "Keymgmt for gost-mac-12 key" },
+    { ALG_NAME_MAGMA_MAC, NULL, id_magma_mac_keymgmt_mac_functions,
+      "Keymgmt for magma-mac key" },
+    { ALG_NAME_KUZNYECHIK_MAC, NULL, id_kuznyechik_mac_keymgmt_mac_functions,
+      "Keymgmt for kuznyechik-mac key" },
     { NULL, NULL, NULL }
 };

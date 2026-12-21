@@ -16,6 +16,7 @@ Symmetric ciphers:
 -   kuznyechik-cfb
 -   kuznyechik-ofb
 -   kuznyechik-ctr
+-   magma-ecb
 -   magma-cbc
 -   magma-ctr
 -   magma-ctr-acpkm
@@ -68,10 +69,57 @@ Signature:
 - gost2012_256, "id-tc26-signwithdigest-gost3410-2012-512", "GOST R 34.10-2012 with GOST R 34.11-2012 (512 bit)", "1.2.643.7.1.1.3.3"
 
 Keyexchange:
-- ECDHE
+- ECDHE, the default: the shared secret of TLS 1.3
+- VKO R 34.10-2001/2012, with the parameter `kdf-ukm` of 8 bytes, or of 1 to 32
+  bytes with the integer parameter `vko`, the length of the hash: 256 or 512
+- KEG, with the parameter `kdf-ukm` of 32 bytes and without `vko`
+
+With the `openssl` command:
+
+    openssl pkeyutl -derive -inkey my.pem -peerkey peer.pem -pkeyopt hexkdf-ukm:1d80603c8544c727 -pkeyopt vko:256
+
+Random generator:
+- GOST-HASH-DRBG: R 1323565.1.006-2017 with GOST R 34.11-2012
+
+It is used only when the configuration asks for it, then it makes all the
+random numbers of OpenSSL, the keys included:
+
+    openssl_conf = openssl_def
+
+    [openssl_def]
+    providers = providers
+    random = random
+
+    [random]
+    random = GOST-HASH-DRBG
+    # md_gost12_512 is the default, md_gost12_256 is the other choice
+    # digest = md_gost12_512
+
+The seed (384 bits) is taken from the entropy source of OpenSSL, usually the
+one of the operating system. The `seed` option of this section selects another.
+
+A generator selected for an `OSSL_LIB_CTX` also makes the keys, signatures and
+seeds of the provider in this context. It needs the same libcrypto in the
+application and in the provider; with another one, for example linked statically
+into the application, the provider uses the default generator of its libcrypto.
+The default generator is also used if the context has none at all, because the
+`default` provider is not loaded in it.
 
 TLS1.3:
 - OpenSSL patch has been implemented that allows to connect TLS1.3 using a provider.
+
+CMS:
+
+| Operation                                      | OpenSSL 3.x | 4.0 | 4.1 |
+|------------------------------------------------|-------------|-----|-----|
+| Verify signatures and digests                  | yes | yes | yes |
+| Sign                                           | no | patches 1 | yes |
+| EncryptedData, without a MAC                   | no | patches 1 | yes |
+| Encrypt for a certificate (key transport)      | no | patches 1 and 2 | no |
+| Key agreement; EncryptedData with a MAC        | no | no | no |
+
+With OpenSSL 3.x use the engine, all of that works with it except EncryptedData with
+a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patches.
 
 ## TODO, not requiring additional OpenSSL support
 
@@ -80,8 +128,9 @@ TLS1.3:
     
 ## TODO, which requires additional OpenSSL support
 
--   PKCS7 and CMS support.  This requires OpenSSL PKCS7 and CMS code
-    to change for better interfacing with providers.
+-   CMS with key agreement (KeyAgreeRecipientInfo), and the MAC of the
+    CTR-ACPKM-OMAC ciphers in EncryptedData.
+-   Signatures of PKCS7 ("openssl smime -sign", time stamps).
 
 ## TODO, far future
 

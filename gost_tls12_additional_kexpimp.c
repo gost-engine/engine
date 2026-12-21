@@ -14,9 +14,10 @@
 
 #include "gost_tls12_additional_kexpimp.h"
 #include "gost_lcl.h"
+#include "gost_fetch.h"
 #include "e_gost_err.h"
 
-static int calculate_mac(int nid, unsigned char *mac_key,
+static int calculate_mac(OSSL_LIB_CTX *libctx, int nid, unsigned char *mac_key,
                          const unsigned char *data1, const size_t data1_len,
                          const unsigned char *data2, const int data2_len,
                          unsigned char* mac_buf, unsigned int mac_len) {
@@ -29,7 +30,7 @@ static int calculate_mac(int nid, unsigned char *mac_key,
     params[0] = OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_SIZE, &mac_len_size_t);
     params[1] = OSSL_PARAM_construct_end();
 
-    mac = EVP_MAC_fetch(NULL, OBJ_nid2sn(nid), NULL);
+    mac = EVP_MAC_fetch(libctx, OBJ_nid2sn(nid), NULL);
     if (!mac)
         goto err;
 
@@ -85,7 +86,8 @@ err:
  * Function expects that out is a preallocated buffer of length
  * defined as sum of shared_len and mac length defined by mac_nid
  * */
-int gost_kexp15(const unsigned char *shared_key, const int shared_len,
+int gost_kexp15(OSSL_LIB_CTX *libctx,
+                const unsigned char *shared_key, const int shared_len,
                 int cipher_nid, const unsigned char *cipher_key,
                 int mac_nid, unsigned char *mac_key,
                 const unsigned char *iv, const size_t ivlen,
@@ -118,7 +120,7 @@ int gost_kexp15(const unsigned char *shared_key, const int shared_len,
     memcpy(iv_full, iv, ivlen);
 
     ERR_set_mark();
-    if (calculate_mac(mac_nid, mac_key, iv, ivlen, shared_key, shared_len,
+    if (calculate_mac(libctx, mac_nid, mac_key, iv, ivlen, shared_key, shared_len,
                       mac_buf, mac_len) <= 0
         && calculate_mac_legacy(mac_nid, mac_key, iv, ivlen, shared_key, shared_len,
                                 mac_buf, mac_len) <= 0) {
@@ -134,10 +136,7 @@ int gost_kexp15(const unsigned char *shared_key, const int shared_len,
     }
 
     ERR_set_mark();
-    if ((cipher =
-         (EVP_CIPHER *)EVP_get_cipherbynid(cipher_nid)) == NULL
-        && (cipher =
-            EVP_CIPHER_fetch(NULL, OBJ_nid2sn(cipher_nid), NULL)) == NULL) {
+    if ((cipher = gost_fetch_cipher(libctx, OBJ_nid2sn(cipher_nid))) == NULL) {
         GOSTerr(GOST_F_GOST_KEXP15, GOST_R_CIPHER_NOT_FOUND);
         goto err;
     }
@@ -169,7 +168,8 @@ int gost_kexp15(const unsigned char *shared_key, const int shared_len,
  * Function expects that shared_key is a preallocated buffer
  * with length defined as expkeylen + mac_len defined by mac_nid
  * */
-int gost_kimp15(const unsigned char *expkey, const size_t expkeylen,
+int gost_kimp15(OSSL_LIB_CTX *libctx,
+                const unsigned char *expkey, const size_t expkeylen,
                 int cipher_nid, const unsigned char *cipher_key,
                 int mac_nid, unsigned char *mac_key,
                 const unsigned char *iv, const size_t ivlen,
@@ -193,8 +193,9 @@ int gost_kimp15(const unsigned char *expkey, const size_t expkeylen,
         goto err;
     }
 
-    if (expkeylen > sizeof(out)) {
-        GOSTerr(GOST_F_GOST_KIMP15, ERR_R_INTERNAL_ERROR);
+    /* the key and its MAC, they come from the peer */
+    if (expkeylen != shared_len + mac_len) {
+        GOSTerr(GOST_F_GOST_KIMP15, GOST_R_INVALID_BUFFER_SIZE);
         goto err;
     }
 
@@ -214,10 +215,7 @@ int gost_kimp15(const unsigned char *expkey, const size_t expkeylen,
     }
 
     ERR_set_mark();
-    if ((cipher =
-         (EVP_CIPHER *)EVP_get_cipherbynid(cipher_nid)) == NULL
-        && (cipher =
-            EVP_CIPHER_fetch(NULL, OBJ_nid2sn(cipher_nid), NULL)) == NULL) {
+    if ((cipher = gost_fetch_cipher(libctx, OBJ_nid2sn(cipher_nid))) == NULL) {
         GOSTerr(GOST_F_GOST_KIMP15, GOST_R_CIPHER_NOT_FOUND);
         goto err;
     }
@@ -234,7 +232,7 @@ int gost_kimp15(const unsigned char *expkey, const size_t expkeylen,
     /*Now we have shared key and mac in out[] */
 
     ERR_set_mark();
-    if (calculate_mac(mac_nid, mac_key, iv, ivlen, out, shared_len,
+    if (calculate_mac(libctx, mac_nid, mac_key, iv, ivlen, out, shared_len,
                       mac_buf, mac_len) <= 0
         && calculate_mac_legacy(mac_nid, mac_key, iv, ivlen, out, shared_len,
                                 mac_buf, mac_len) <= 0) {
