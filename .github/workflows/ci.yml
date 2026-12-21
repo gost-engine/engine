@@ -4,7 +4,10 @@ on:
     pull_request:
     workflow_dispatch:
     schedule:
-        - cron: '0 2 * * 0'
+        # weekly
+         - cron: '0 2 * * 0'
+        # monthly
+         - cron: '0 4 1 * *'
 
 env:
     OPENSSL_BRANCH: openssl-3.5.10
@@ -199,6 +202,7 @@ jobs:
 
     gcc-openssl-3-5-10-x86:
         runs-on: ubuntu-latest
+        if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 4 1 * *' }}
         env:
             CFLAGS: -m32
             LDFLAGS: -m32
@@ -215,6 +219,7 @@ jobs:
 
     gcc-openssl-4-0-0-x86:
         runs-on: ubuntu-latest
+        if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 4 1 * *' }}
         env:
             CFLAGS: -m32
             LDFLAGS: -m32
