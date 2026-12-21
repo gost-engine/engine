@@ -2,6 +2,8 @@
  * Sums of products in GF(2^128) and GF(2^64) for MGM on x86-64 (see
  * gost_mgm_gf.c):
  *  - PCLMULQDQ, one block per 128-bit register,
+ *  - VPCLMULQDQ with AVX2, two Kuznyechik or four Magma blocks per 256-bit
+ *    register (CPUs with VPCLMULQDQ and without AVX-512),
  *  - VPCLMULQDQ with AVX-512, four Kuznyechik or eight Magma blocks per
  *    512-bit register.
  * This file is distributed under the same license as OpenSSL
@@ -23,6 +25,7 @@
 # if !defined(GOST_MGM_NO_AVX512) && (defined(__clang__) || defined(_MSC_VER) \
       || (defined(__GNUC__) && __GNUC__ >= 8))
 #  define GOST_MGM_AVX512
+#  define GOST_MGM_AVX2
 # endif
 #endif
 
@@ -31,9 +34,12 @@
 # if defined(_MSC_VER) && !defined(__clang__)
 #  include <intrin.h>
 #  define GOST_MGM_PCLMUL_TARGET
+#  define GOST_MGM_AVX2_TARGET
 #  define GOST_MGM_AVX512_TARGET
 # else
 #  define GOST_MGM_PCLMUL_TARGET __attribute__((target("pclmul,ssse3")))
+#  define GOST_MGM_AVX2_TARGET \
+    __attribute__((target("avx2,vpclmulqdq,pclmul")))
 #  define GOST_MGM_AVX512_TARGET \
     __attribute__((target("avx512f,avx512bw,vpclmulqdq,pclmul")))
 # endif
@@ -125,6 +131,112 @@ static GOST_SIMD_WIPE void gost_mgm_sum64_pclmul(uint64_t *d, const unsigned cha
     d[0] ^= t[0];
     d[1] ^= t[1];
 }
+
+# if defined(GOST_MGM_AVX2)
+
+static int gost_mgm_avx2_supported(void)
+{
+    return GOST_CPUCAP_HAS(GOST_CPUCAP_X86_AVX2 |
+                           GOST_CPUCAP_X86_VPCLMULQDQ);
+}
+
+/* Sum of the two 128-bit lanes */
+GOST_MGM_AVX2_TARGET
+static __m128i gost_mgm_fold256(__m256i v)
+{
+    return _mm_xor_si128(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+}
+
+/* The first n (0..3) 64-bit words, the rest zero */
+GOST_MGM_AVX2_TARGET
+static __m256i gost_mgm_loadn256(const unsigned char *p, size_t n)
+{
+    const __m256i idx = _mm256_set_epi64x(3, 2, 1, 0);
+    __m256i m = _mm256_cmpgt_epi64(_mm256_set1_epi64x((long long)n), idx);
+
+    return _mm256_maskload_epi64((const long long *)p, m);
+}
+
+GOST_MGM_AVX2_TARGET
+static GOST_SIMD_WIPE void gost_mgm_sum128_avx2(uint64_t *d, const unsigned char *h,
+                                 const unsigned char *x, size_t blocks)
+{
+    const __m256i bswap =
+        _mm256_broadcastsi128_si256(_mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7,
+                                                 8, 9, 10, 11, 12, 13, 14, 15));
+    __m256i lo = _mm256_setzero_si256(), hi = lo, mid = lo;
+    __m128i l, m, u;
+    uint64_t t[2];
+
+    while (blocks) {
+        __m256i a, b;
+
+        if (blocks >= 2) {
+            a = _mm256_loadu_si256((const __m256i *)h);
+            b = _mm256_loadu_si256((const __m256i *)x);
+            h += 32;
+            x += 32;
+            blocks -= 2;
+        } else {
+            a = gost_mgm_loadn256(h, 2);
+            b = gost_mgm_loadn256(x, 2);
+            blocks = 0;
+        }
+        a = _mm256_shuffle_epi8(a, bswap);
+        b = _mm256_shuffle_epi8(b, bswap);
+        lo = _mm256_xor_si256(lo, _mm256_clmulepi64_epi128(a, b, 0x00));
+        hi = _mm256_xor_si256(hi, _mm256_clmulepi64_epi128(a, b, 0x11));
+        mid = _mm256_xor_si256(mid, _mm256_xor_si256(_mm256_clmulepi64_epi128(a, b, 0x01),
+                                                     _mm256_clmulepi64_epi128(a, b, 0x10)));
+    }
+    l = gost_mgm_fold256(lo);
+    m = gost_mgm_fold256(mid);
+    u = gost_mgm_fold256(hi);
+    l = _mm_xor_si128(l, _mm_slli_si128(m, 8));
+    u = _mm_xor_si128(u, _mm_srli_si128(m, 8));
+    gost_mgm_store128(t, l);
+    d[0] ^= t[0];
+    d[1] ^= t[1];
+    gost_mgm_store128(t, u);
+    d[2] ^= t[0];
+    d[3] ^= t[1];
+}
+
+GOST_MGM_AVX2_TARGET
+static GOST_SIMD_WIPE void gost_mgm_sum64_avx2(uint64_t *d, const unsigned char *h,
+                                const unsigned char *x, size_t blocks)
+{
+    const __m256i bswap =
+        _mm256_broadcastsi128_si256(_mm_set_epi8(8, 9, 10, 11, 12, 13, 14, 15,
+                                                 0, 1, 2, 3, 4, 5, 6, 7));
+    __m256i acc0 = _mm256_setzero_si256(), acc1 = acc0;
+    uint64_t t[2];
+
+    while (blocks) {
+        __m256i a, b;
+
+        if (blocks >= 4) {
+            a = _mm256_loadu_si256((const __m256i *)h);
+            b = _mm256_loadu_si256((const __m256i *)x);
+            h += 32;
+            x += 32;
+            blocks -= 4;
+        } else {
+            a = gost_mgm_loadn256(h, blocks);
+            b = gost_mgm_loadn256(x, blocks);
+            blocks = 0;
+        }
+        a = _mm256_shuffle_epi8(a, bswap);
+        b = _mm256_shuffle_epi8(b, bswap);
+        acc0 = _mm256_xor_si256(acc0, _mm256_clmulepi64_epi128(a, b, 0x00));
+        acc1 = _mm256_xor_si256(acc1, _mm256_clmulepi64_epi128(a, b, 0x11));
+    }
+    gost_mgm_store128(t, gost_mgm_fold256(_mm256_xor_si256(acc0, acc1)));
+    d[0] ^= t[0];
+    d[1] ^= t[1];
+}
+
+# endif
 
 # if defined(GOST_MGM_AVX512)
 
@@ -234,6 +346,31 @@ static const GOST_MGM_GF_HW gost_mgm_gf_hw_pclmul = {
     "pclmul", gost_mgm_sum128_pclmul, gost_mgm_sum64_pclmul
 };
 
+# if defined(GOST_MGM_AVX2)
+/* 256-bit VPCLMULQDQ from 2 Kuznyechik or 4 Magma blocks */
+static void gost_mgm_sum128_vpclmul256(uint64_t *d, const unsigned char *h,
+                                       const unsigned char *x, size_t blocks)
+{
+    if (blocks >= 2)
+        gost_mgm_sum128_avx2(d, h, x, blocks);
+    else
+        gost_mgm_sum128_pclmul(d, h, x, blocks);
+}
+
+static void gost_mgm_sum64_vpclmul256(uint64_t *d, const unsigned char *h,
+                                      const unsigned char *x, size_t blocks)
+{
+    if (blocks >= 4)
+        gost_mgm_sum64_avx2(d, h, x, blocks);
+    else
+        gost_mgm_sum64_pclmul(d, h, x, blocks);
+}
+
+static const GOST_MGM_GF_HW gost_mgm_gf_hw_avx2 = {
+    "avx2", gost_mgm_sum128_vpclmul256, gost_mgm_sum64_vpclmul256
+};
+# endif
+
 # if defined(GOST_MGM_AVX512)
 /* VPCLMULQDQ from 4 Kuznyechik or 8 Magma blocks */
 static void gost_mgm_sum128_x86_64(uint64_t *d, const unsigned char *h,
@@ -268,6 +405,10 @@ const GOST_MGM_GF_HW *gost_mgm_gf_hw_x86_64(void)
 # if defined(GOST_MGM_AVX512)
     if (gost_mgm_avx512_supported())
         return &gost_mgm_gf_hw_avx512;
+# endif
+# if defined(GOST_MGM_AVX2)
+    if (gost_mgm_avx2_supported())
+        return &gost_mgm_gf_hw_avx2;
 # endif
     return &gost_mgm_gf_hw_pclmul;
 #else
