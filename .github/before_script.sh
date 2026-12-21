@@ -48,6 +48,14 @@ case "$OPENSSL_BRANCH" in
         git apply patches/openssl-tls1.2-4.0.patch
         git apply patches/openssl-tls1.3-4.0.patch
         git apply patches/openssl-tls1.3-sigalg-of-key-4.0.patch
+        # CMS with the provider, fixed in 4.1
+        git apply patches/openssl-cms-md_fetch-4.0.patch
+        git apply patches/openssl-cms-digest_name-4.0.patch
+        git apply patches/openssl-cms-null_digest-4.0.patch
+        git apply patches/openssl-cms-cipher_fetch-4.0.patch
+        # The same, not merged to OpenSSL (PR 30163)
+        git apply patches/openssl-cms-key_enc_algorithm-4.0.patch
+        git apply patches/openssl-cms-unprotected_attrs-4.0.patch
         ;;
 esac
 cd openssl

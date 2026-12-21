@@ -83,6 +83,21 @@ sub https_get {
     return ($out . $resp, $exitcode);
 }
 
+# What CMS of OpenSSL can do with the keys and ciphers of a provider:
+#   0 - signatures can be verified only
+#   1 - also sign, and encrypt with a key that both sides have: OpenSSL 4.1
+#   2 - also key transport, the encryption for a certificate: only with
+#       patches/openssl-cms-*-4.0.patch, CMS_PATCHED_OPENSSL=1 says that
+# CMS is complete with the engine, that is OpenSSL 3.
+sub provider_cms_level {
+    my ($openssl_bin) = @_;
+
+    my ($major, $minor) = `$openssl_bin version` =~ /^OpenSSL (\d+)\.(\d+)/;
+    return 0 if !defined $major || $major < 4;
+    return 2 if $ENV{CMS_PATCHED_OPENSSL};
+    return $major > 4 || $minor >= 1 ? 1 : 0;
+}
+
 # How long to wait for a server: for the connection and for the first answer
 my $probe_timeout = 10;
 

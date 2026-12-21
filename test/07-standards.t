@@ -17,6 +17,9 @@ use Cwd 'abs_path';
 use File::Basename 'dirname';
 use File::Spec;
 use MIME::Base64 'decode_base64';
+use FindBin;
+use lib "$FindBin::Bin";
+use Utils;
 
 my $openssl_bin = $ENV{OPENSSL_PROGRAM} || "openssl";
 my $engine=$ENV{'ENGINE_NAME'}||"gost";
@@ -1363,19 +1366,21 @@ subtest 'CMS' => sub {
     my $key = '-secretkey ' . unpack("H*", reverse(pack("H*",
         '8f5eef8814d228fb2bbc5612323730cfa33db7263cc2c0a01a6c6953f33d61d5')));
     # A.9.1 (encrypted_magma_a411) is not here: OpenSSL gives the MAC of the
-    # message to the cipher only for EnvelopedData, not for EncryptedData
+    # message to the cipher only for EnvelopedData, not for EncryptedData.
+    # The last column is what the provider needs, see provider_cms_level(). 3:
+    # there is no key agreement with the keys of a provider in OpenSSL
     my @encrypted = (
-        # [ name, file, type, options, is there a MAC (the last bytes) ]
+        # [ name, file, type, options, is there a MAC (the last bytes), level ]
         [ 'A.7.1: key agreement, kuznyechik-ctr-acpkm-omac', 'encrypted_keyagree_a211', 'EnvelopedData',
-          "-decrypt $k512 -recip $dir/recipient512_cert.pem -originator $dir/sender512_cert.pem", 1 ],
+          "-decrypt $k512 -recip $dir/recipient512_cert.pem -originator $dir/sender512_cert.pem", 1, 3 ],
         [ 'A.7.2: key agreement, magma-ctr-acpkm', 'encrypted_keyagree_a221', 'EnvelopedData',
-          "-decrypt $k256 -recip $dir/recipient256_cert.pem -originator $dir/sender256_cert.pem", 0 ],
+          "-decrypt $k256 -recip $dir/recipient256_cert.pem -originator $dir/sender256_cert.pem", 0, 3 ],
         [ 'A.7.3: key transport, kuznyechik-ctr-acpkm', 'encrypted_keytrans_a231', 'EnvelopedData',
-          "-decrypt $k256", 0 ],
+          "-decrypt $k256", 0, 2 ],
         [ 'A.7.4: key transport, magma-ctr-acpkm-omac', 'encrypted_keytrans_r1323565_a74', 'EnvelopedData',
-          "-decrypt $k512", 1 ],
+          "-decrypt $k512", 1, 2 ],
         [ 'A.9.2: encrypted data, kuznyechik-ctr-acpkm', 'encrypted_kuznyechik_a421', 'EncryptedData',
-          "-EncryptedData_decrypt $key", 0 ],
+          "-EncryptedData_decrypt $key", 0, 1 ],
     );
     my $null = File::Spec->devnull();
     my $name = 'R 1323565.1.025-2019';
@@ -1390,15 +1395,16 @@ subtest 'CMS' => sub {
         like_output("$cms $option -out $null", qr/erification failure/i, "$name, $title: changed text", 4);
     }
 
-    SKIP: {
-        skip("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider", @encrypted + 2)
-            if $target eq 'provider';
-        foreach my $test (@encrypted) {
-            my ($title, $file, $type, $options, $mac) = @$test;
+    my $level = $target eq 'provider' ? Utils::provider_cms_level($openssl_bin) : 3;
+    foreach my $test (@encrypted) {
+        my ($title, $file, $type, $options, $mac, $need) = @$test;
+        SKIP: {
+            skip("$title: CMS of OpenSSL cannot do it with a provider", $mac ? 2 : 1)
+                if $level < $need;
             my $message = $read_cms->($file);
             write_file("$tmp.dat", $message);
             is(run("$cms $options"), "$text$type.", "$name $title");
-            next unless $mac;
+            last SKIP unless $mac;
             substr($message, -1) ^= "\1";
             write_file("$tmp.dat", $message);
             like_output("$cms $options -out $null", qr/bad mac/, "$name $title: changed MAC", 4);
@@ -1410,7 +1416,7 @@ subtest 'CMS' => sub {
 # text of the messages, the key is in RFC 4491 4.2
 subtest 'CMS with GOST 28147-89' => sub {
     skip_all("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider")
-        if $target eq 'provider';
+        if $target eq 'provider' && Utils::provider_cms_level($openssl_bin) < 2;
     plan(2);
     write_file("$tmp.crt", $rfc4491_cert);
     write_file("$tmp.prv", "-----BEGIN PRIVATE KEY-----\n" .

@@ -1,0 +1,133 @@
+CMS: the MAC of CTR-ACPKM-OMAC for the ciphers of a provider, OpenSSL 4.0.
+
+Based on the commit "Add process unprotected attributes for provider" by
+Drokovar Dmitriy, the second one of
+https://github.com/openssl/openssl/pull/30163 as of July 2026 (6cdf7147f). NOT
+merged to OpenSSL, 4.1 does not have it either.
+
+The MAC is in the unprotected attributes of EnvelopedData (R 1323565.1.025-2019).
+They are passed to and from the cipher with its new parameter "unprotected",
+DER encoded one after another. EVP_CTRL_PROCESS_UNPROTECTED, which was used for
+that, works only with engines.
+
+Differences from the PR, for encryption:
+- the size of the attributes is asked first, then the attributes. In the PR the
+  provider allocates the memory and libcrypto frees it;
+- several attributes are read correctly.
+
+EncryptedData is not supported, as in the PR and with engines. Apply after
+openssl-cms-key_enc_algorithm-4.0.patch.
+
+diff --git a/openssl/crypto/cms/cms_env.c b/openssl/crypto/cms/cms_env.c
+index c894982fa..7fc31a827 100644
+--- a/openssl/crypto/cms/cms_env.c
++++ b/openssl/crypto/cms/cms_env.c
+@@ -34,6 +34,74 @@ static void cms_env_set_version(CMS_EnvelopedData *env);
+ #define CMS_ENVELOPED_STANDARD 1
+ #define CMS_ENVELOPED_AUTH 2
+ 
++/*
++ * Passes the unprotected attributes to the cipher (decryption), or adds the
++ * ones that the cipher has (encryption). They are DER encoded, one after
++ * another.
++ */
++static int process_unprotected(EVP_CIPHER_CTX *ctx, int is_decrypt,
++    STACK_OF(X509_ATTRIBUTE) **unprotected_attrs)
++{
++    OSSL_PARAM params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
++    unsigned char *der = NULL, *p;
++    const unsigned char *pp;
++    size_t der_len = 0;
++    int i, len, ret = 0;
++
++    if (is_decrypt) {
++        for (i = 0; i < sk_X509_ATTRIBUTE_num(*unprotected_attrs); i++) {
++            len = i2d_X509_ATTRIBUTE(sk_X509_ATTRIBUTE_value(*unprotected_attrs, i), NULL);
++            if (len < 0)
++                return 0;
++            der_len += len;
++        }
++        if (der_len != 0 && (der = OPENSSL_malloc(der_len)) == NULL)
++            return 0;
++        p = der;
++        for (i = 0; i < sk_X509_ATTRIBUTE_num(*unprotected_attrs); i++)
++            if (i2d_X509_ATTRIBUTE(sk_X509_ATTRIBUTE_value(*unprotected_attrs, i), &p) < 0)
++                goto err;
++        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED,
++            der, der_len);
++        ret = EVP_CIPHER_CTX_set_params(ctx, params);
++        goto err;
++    }
++
++    /* The size first, then the attributes */
++    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED,
++        NULL, 0);
++    if (EVP_CIPHER_CTX_get_params(ctx, params) <= 0 || !OSSL_PARAM_modified(params)) {
++        ERR_raise(ERR_LIB_EVP, EVP_R_CTRL_OPERATION_NOT_IMPLEMENTED);
++        return 0;
++    }
++    if (params[0].return_size == 0)
++        return 1;
++    der_len = params[0].return_size;
++    if ((der = OPENSSL_malloc(der_len)) == NULL)
++        return 0;
++    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED,
++        der, der_len);
++    if (EVP_CIPHER_CTX_get_params(ctx, params) <= 0)
++        goto err;
++    der_len = params[0].return_size;
++
++    for (pp = der; pp < der + der_len;) {
++        X509_ATTRIBUTE *attr = d2i_X509_ATTRIBUTE(NULL, &pp, (long)(der + der_len - pp));
++
++        if (attr == NULL)
++            goto err;
++        if (X509at_add1_attr(unprotected_attrs, attr) == NULL) {
++            X509_ATTRIBUTE_free(attr);
++            goto err;
++        }
++        X509_ATTRIBUTE_free(attr);
++    }
++    ret = 1;
++err:
++    OPENSSL_free(der);
++    return ret;
++}
++
+ static int cms_get_enveloped_type_simple(const CMS_ContentInfo *cms)
+ {
+     int nid = OBJ_obj2nid(cms->contentType);
+@@ -1235,9 +1303,7 @@ static BIO *cms_EnvelopedData_Decryption_init_bio(CMS_ContentInfo *cms)
+     if ((EVP_CIPHER_get_flags(EVP_CIPHER_CTX_get0_cipher(ctx))
+             & EVP_CIPH_FLAG_CIPHER_WITH_MAC)
+             != 0
+-        && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_PROCESS_UNPROTECTED, 0,
+-               cms->d.envelopedData->unprotectedAttrs)
+-            <= 0) {
++        && process_unprotected(ctx, 1, &cms->d.envelopedData->unprotectedAttrs) <= 0) {
+         BIO_free(contentBio);
+         return NULL;
+     }
+@@ -1365,9 +1431,7 @@ int ossl_cms_EnvelopedData_final(CMS_ContentInfo *cms, BIO *chain)
+             return 0;
+         }
+ 
+-        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_PROCESS_UNPROTECTED,
+-                1, env->unprotectedAttrs)
+-            <= 0) {
++        if (process_unprotected(ctx, 0, &env->unprotectedAttrs) <= 0) {
+             ERR_raise(ERR_LIB_CMS, CMS_R_CTRL_FAILURE);
+             return 0;
+         }
+diff --git a/openssl/util/perl/OpenSSL/paramnames.pm b/openssl/util/perl/OpenSSL/paramnames.pm
+index d01558d99..4782ca164 100644
+--- a/openssl/util/perl/OpenSSL/paramnames.pm
++++ b/openssl/util/perl/OpenSSL/paramnames.pm
+@@ -165,6 +165,7 @@ my %params = (
+     'OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC' =>                "tls1multi_enc",       # octet_string
+     'OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_IN' =>             "tls1multi_encin",     # octet_string
+     'OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_LEN' =>            "tls1multi_enclen",    # size_t
++    'OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED' =>                "unprotected",         # octet_string
+ 
+ # digest parameters
+     'OSSL_DIGEST_PARAM_XOFLEN' =>       "xoflen",       # size_t

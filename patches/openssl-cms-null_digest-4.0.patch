@@ -1,0 +1,59 @@
+CMS: no NULL digest for a signer, OpenSSL 4.0.
+
+Backport of the commit 3f7640a6c015496b6c02ba7d5e5ff89df0bae603, "Fix CMS
+Ed448 signer NULL digest handling" by Mounir IDRASSI,
+https://github.com/openssl/openssl/pull/31409 (merged, in OpenSSL 4.1.0),
+without its tests.
+
+Not for GOST: it corrects openssl-cms-md_fetch-4.0.patch, after which signing
+with Ed448 and signed attributes passes a NULL digest. Apply after
+openssl-cms-digest_name-4.0.patch.
+
+diff --git a/openssl/crypto/asn1/x_algor.c b/openssl/crypto/asn1/x_algor.c
+index 5050adb8f..4d7e5f6a0 100644
+--- a/openssl/crypto/asn1/x_algor.c
++++ b/openssl/crypto/asn1/x_algor.c
+@@ -87,12 +87,25 @@ void X509_ALGOR_get0(const ASN1_OBJECT **paobj, int *pptype,
+ /* Set up an X509_ALGOR DigestAlgorithmIdentifier from an EVP_MD */
+ int X509_ALGOR_set_md(X509_ALGOR *alg, const EVP_MD *md)
+ {
+-    int type = md->flags & EVP_MD_FLAG_DIGALGID_ABSENT ? V_ASN1_UNDEF
+-                                                       : V_ASN1_NULL;
+-    int md_type = EVP_MD_type(md);
++    int type, md_type;
++    ASN1_OBJECT *obj;
+ 
+-    ASN1_OBJECT *obj = (md_type == NID_undef) ? OBJ_txt2obj(EVP_MD_get0_name(md), 0) : OBJ_nid2obj(md_type);
+-    return X509_ALGOR_set0(alg, obj, type, NULL);
++    if (alg == NULL || md == NULL)
++        return 0;
++
++    type = md->flags & EVP_MD_FLAG_DIGALGID_ABSENT ? V_ASN1_UNDEF
++                                                   : V_ASN1_NULL;
++    md_type = EVP_MD_type(md);
++
++    obj = (md_type == NID_undef) ? OBJ_txt2obj(EVP_MD_get0_name(md), 0)
++                                 : OBJ_nid2obj(md_type);
++    if (obj == NULL)
++        return 0;
++    if (!X509_ALGOR_set0(alg, obj, type, NULL)) {
++        ASN1_OBJECT_free(obj);
++        return 0;
++    }
++    return 1;
+ }
+ 
+ int X509_ALGOR_cmp(const X509_ALGOR *a, const X509_ALGOR *b)
+diff --git a/openssl/crypto/cms/cms_sd.c b/openssl/crypto/cms/cms_sd.c
+index 6466aacec..9524ade9f 100644
+--- a/openssl/crypto/cms/cms_sd.c
++++ b/openssl/crypto/cms/cms_sd.c
+@@ -631,7 +631,7 @@ CMS_SignerInfo *CMS_add1_signer(CMS_ContentInfo *cms,
+     if (!ossl_cms_set1_SignerIdentifier(si->sid, signer, type, ctx))
+         goto err;
+ 
+-    if (ossl_cms_adjust_md(ctx, pk, &md, &local_md, flags) != 1 && local_md != md)
++    if (ossl_cms_adjust_md(ctx, pk, &md, &local_md, flags) != 1)
+         goto err;
+ 
+     if (!X509_ALGOR_set_md(si->digestAlgorithm, md))

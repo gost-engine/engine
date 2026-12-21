@@ -165,6 +165,63 @@ static void *cipher_dupctx(void *vsrc)
 #define GOST_PARAM_ALG_ID_OLD "alg_id_param"
 #define GOST_PARAM_ALG_ID "algorithm-id-params"
 
+/*
+ * The unprotected attributes of a CMS message, DER encoded one after another.
+ * The MAC of CTR-ACPKM-OMAC is one of them, R 1323565.1.025-2019 5.1.2.
+ */
+#ifndef OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED
+# define OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED "unprotected"
+#endif
+
+static int cipher_get_unprotected(GOST_CTX *gctx, OSSL_PARAM *p)
+{
+    STACK_OF(X509_ATTRIBUTE) *attrs = sk_X509_ATTRIBUTE_new_null();
+    unsigned char *der = NULL;
+    int len, ret = 0;
+
+    /* The MAC is the only one that is added */
+    if (attrs != NULL
+        && GOST_cipher_ctx_ctrl(gctx->cctx, EVP_CTRL_PROCESS_UNPROTECTED, 1,
+                                attrs) > 0
+        && sk_X509_ATTRIBUTE_num(attrs) == 1
+        && (len = i2d_X509_ATTRIBUTE(sk_X509_ATTRIBUTE_value(attrs, 0),
+                                     &der)) > 0)
+        ret = OSSL_PARAM_set_octet_string(p, der, (size_t)len);
+    OPENSSL_free(der);
+    sk_X509_ATTRIBUTE_pop_free(attrs, X509_ATTRIBUTE_free);
+    return ret;
+}
+
+static int cipher_set_unprotected(GOST_CTX *gctx, const OSSL_PARAM *p)
+{
+    STACK_OF(X509_ATTRIBUTE) *attrs = NULL;
+    const void *data = NULL;
+    const unsigned char *der, *end;
+    size_t len = 0;
+    int ret = 0;
+
+    if (!OSSL_PARAM_get_octet_string_ptr(p, &data, &len)
+        || (attrs = sk_X509_ATTRIBUTE_new_null()) == NULL)
+        return 0;
+    /* |data| is NULL if there are none */
+    der = data;
+    end = len != 0 ? der + len : der;
+    while (der != end) {
+        X509_ATTRIBUTE *attr = d2i_X509_ATTRIBUTE(NULL, &der,
+                                                  (long)(end - der));
+
+        if (attr == NULL || !sk_X509_ATTRIBUTE_push(attrs, attr)) {
+            X509_ATTRIBUTE_free(attr);
+            goto err;
+        }
+    }
+    ret = GOST_cipher_ctx_ctrl(gctx->cctx, EVP_CTRL_PROCESS_UNPROTECTED, 0,
+                               attrs) > 0;
+ err:
+    sk_X509_ATTRIBUTE_pop_free(attrs, X509_ATTRIBUTE_free);
+    return ret;
+}
+
 /* Ciphers whose AlgorithmIdentifier parameters are not just the IV */
 static int cipher_has_custom_asn1(const GOST_cipher *c)
 {
@@ -301,6 +358,10 @@ static int cipher_get_ctx_params(void *vgctx, OSSL_PARAM params[])
         if (!OSSL_PARAM_set_int(p, nid))
             return 0;
     }
+    if ((p = OSSL_PARAM_locate(params,
+                               OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED)) != NULL
+        && !cipher_get_unprotected(gctx, p))
+        return 0;
     if ((p = OSSL_PARAM_locate(params, OSSL_CIPHER_PARAM_TLS_MAC)) != NULL) {
         /*
          * libssl reads the MAC extracted from the decrypted record tail
@@ -364,6 +425,10 @@ static int cipher_set_ctx_params(void *vgctx, const OSSL_PARAM params[])
                                     (int)taglen, tag) <= 0)
             return 0;
     }
+    if ((p = OSSL_PARAM_locate_const(params,
+                                     OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED)) != NULL
+        && !cipher_set_unprotected(gctx, p))
+        return 0;
     if ((p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_TLSTREE)) != NULL) {
         const void *val = NULL;
         size_t arg = 0;
@@ -489,6 +554,7 @@ static int cipher_final(void *vgctx,
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, NULL, 0),       \
     OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD, NULL),       \
     OSSL_PARAM_int("pbe-prf-nid", NULL),                                \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED, NULL, 0), \
     OSSL_PARAM_octet_ptr(OSSL_CIPHER_PARAM_TLS_MAC, NULL, 0)
 
 #define GOST_CIPHER_SETTABLE_CTX_PARAMS                                 \
@@ -498,6 +564,7 @@ static int cipher_final(void *vgctx,
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, NULL, 0),       \
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLSTREE, NULL, 0),        \
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLSTREE_MODE, NULL, 0),   \
+    OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_PROCESS_UNPROTECTED, NULL, 0), \
     OSSL_PARAM_size_t(OSSL_CIPHER_PARAM_TLS_MAC_SIZE, NULL)
 
 #define GOST_CIPHER_ALG_ID_PARAMS                                       \

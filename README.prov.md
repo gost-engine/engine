@@ -108,6 +108,19 @@ The default generator is also used if the context has none at all, because the
 TLS1.3:
 - OpenSSL patch has been implemented that allows to connect TLS1.3 using a provider.
 
+CMS:
+
+| Operation                                      | OpenSSL 3.x | 4.0 | 4.1 |
+|------------------------------------------------|-------------|-----|-----|
+| Verify signatures and digests                  | yes | yes | yes |
+| Sign                                           | no | patches 1 | yes |
+| EncryptedData, without a MAC                   | no | patches 1 | yes |
+| Encrypt for a certificate (key transport)      | no | patches 1 and 2 | no |
+| Key agreement; EncryptedData with a MAC        | no | no | no |
+
+With OpenSSL 3.x use the engine, all of that works with it except EncryptedData with
+a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patches.
+
 ## TODO, not requiring additional OpenSSL support
 
 -   Support for these operations using GOST keys:
@@ -115,8 +128,9 @@ TLS1.3:
     
 ## TODO, which requires additional OpenSSL support
 
--   PKCS7 and CMS support.  This requires OpenSSL PKCS7 and CMS code
-    to change for better interfacing with providers.
+-   CMS with key agreement (KeyAgreeRecipientInfo), and the MAC of the
+    CTR-ACPKM-OMAC ciphers in EncryptedData.
+-   Signatures of PKCS7 ("openssl smime -sign", time stamps).
 
 ## TODO, far future
 
