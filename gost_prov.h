@@ -99,6 +99,7 @@ extern const OSSL_ALGORITHM GOST_prov_decoder[];
 extern const OSSL_ALGORITHM GOST_prov_keyexch[];
 extern const OSSL_ALGORITHM GOST_prov_asym_cipher[];
 extern const OSSL_ALGORITHM GOST_prov_rands[];
+extern const OSSL_ALGORITHM GOST_prov_kdfs[];
 
 /* keymgmt for GOST MAC secret keys (gost_prov_keymgmt_mac.c) */
 extern const OSSL_DISPATCH id_gost_mac_keymgmt_mac_functions[];

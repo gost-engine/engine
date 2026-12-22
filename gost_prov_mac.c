@@ -13,6 +13,10 @@
 #include "gost_prov.h"
 #include "gost_digest.h"
 #include "gost_lcl.h"
+#include "e_gost_err.h"
+
+/* The parameter set (S-box) of the GOST 28147-89 MAC: a name or an OID */
+#define GOST_MAC_PARAM_PARAMSET "paramset"
 
 /*
  * Forward declarations of all generic OSSL_DISPATCH functions, to make sure
@@ -60,6 +64,15 @@ struct gost_prov_mac_ctx_st {
     const GOST_digest *digest;
     /* The context for the EVP_MD functions */
     GOST_digest_ctx *dctx;
+
+    /*
+     * GOST 28147-89 MAC: the parameter set (S-box), NID_undef for the
+     * default one, and the key, which is set again when the parameter set
+     * changes after it.
+     */
+    int mac_param_nid;
+    int key_set;
+    unsigned char key[32];
 };
 typedef struct gost_prov_mac_ctx_st GOST_CTX;
 
@@ -75,7 +88,37 @@ static void mac_freectx(void *vgctx)
      * GOST_prov_deinit_macs() (defined at the bottom of this file).
      */
     GOST_digest_ctx_free(gctx->dctx);
-    OPENSSL_free(gctx);
+    OPENSSL_clear_free(gctx, sizeof(*gctx));
+}
+
+/* The MACs of GOST 28147-89, which have a parameter set */
+static int mac_has_paramset(const GOST_CTX *gctx)
+{
+    return gctx->descriptor->digest_desc == &Gost28147_89_mac
+        || gctx->descriptor->digest_desc == &Gost28147_89_mac_12;
+}
+
+static int mac_set_key(GOST_CTX *gctx, const unsigned char *key,
+                       size_t keylen)
+{
+    struct gost_mac_key k;
+    int ret;
+
+    if (!mac_has_paramset(gctx))
+        return GOST_digest_ctx_ctrl(gctx->dctx, EVP_MD_CTRL_SET_KEY,
+                                    (int)keylen, (void *)key);
+    if (keylen != sizeof(gctx->key))
+        return 0;
+    if (key != gctx->key)
+        memcpy(gctx->key, key, sizeof(gctx->key));
+    gctx->key_set = 1;
+    memset(&k, 0, sizeof(k));
+    k.mac_param_nid = gctx->mac_param_nid;
+    memcpy(k.key, gctx->key, sizeof(k.key));
+    /* with arg 0 the key comes with its parameter set */
+    ret = GOST_digest_ctx_ctrl(gctx->dctx, EVP_MD_CTRL_SET_KEY, 0, &k);
+    OPENSSL_cleanse(&k, sizeof(k));
+    return ret;
 }
 
 static GOST_CTX *mac_newctx(void *provctx, const GOST_DESC *descriptor)
@@ -119,6 +162,9 @@ static void *mac_dupctx(void *vsrc)
 
     dst->mac_size = src->mac_size;
     dst->xof_mode = src->xof_mode;
+    dst->mac_param_nid = src->mac_param_nid;
+    dst->key_set = src->key_set;
+    memcpy(dst->key, src->key, sizeof(dst->key));
 
     return dst;
 }
@@ -129,9 +175,7 @@ static int mac_init(void *mctx, const unsigned char *key,
     GOST_CTX *gctx = mctx;
 
     return mac_set_ctx_params(gctx, params)
-        && (key == NULL
-            || GOST_digest_ctx_ctrl(gctx->dctx, EVP_MD_CTRL_SET_KEY,
-                               (int)keylen, (void *)key) > 0);
+        && (key == NULL || mac_set_key(gctx, key, keylen) > 0);
 }
 
 static int mac_update(void *mctx, const unsigned char *in, size_t inl)
@@ -196,6 +240,8 @@ static const OSSL_PARAM *mac_settable_ctx_params(void *mctx, void *provctx)
     static const OSSL_PARAM params[] = {
         OSSL_PARAM_size_t("size", NULL),
         OSSL_PARAM_octet_string("key", NULL, 0),
+        /* only for gost-mac and gost-mac-12 */
+        OSSL_PARAM_utf8_string(GOST_MAC_PARAM_PARAMSET, NULL, 0),
         OSSL_PARAM_END
     };
 
@@ -247,6 +293,29 @@ static int mac_set_ctx_params(void *mctx, const OSSL_PARAM params[])
     if ((p = OSSL_PARAM_locate_const(params, "size")) != NULL
         && !OSSL_PARAM_get_size_t(p, &gctx->mac_size))
         return 0;
+    /* before the key, it is set with the parameters */
+    if ((p = OSSL_PARAM_locate_const(params, GOST_MAC_PARAM_PARAMSET)) != NULL) {
+        const char *name = NULL;
+        ASN1_OBJECT *obj;
+        const struct gost_cipher_info *param = NULL;
+
+        if (!mac_has_paramset(gctx)
+            || !OSSL_PARAM_get_utf8_string_ptr(p, &name))
+            return 0;
+        if ((obj = OBJ_txt2obj(name, 0)) != NULL) {
+            param = get_encryption_params(obj);
+            ASN1_OBJECT_free(obj);
+        }
+        if (param == NULL) {
+            GOSTerr(GOST_F_PKEY_GOST_MAC_CTRL_STR, GOST_R_INVALID_MAC_PARAMS);
+            return 0;
+        }
+        gctx->mac_param_nid = param->nid;
+        if (gctx->key_set
+            && OSSL_PARAM_locate_const(params, "key") == NULL
+            && mac_set_key(gctx, gctx->key, sizeof(gctx->key)) <= 0)
+            return 0;
+    }
     if ((p = OSSL_PARAM_locate_const(params, "key")) != NULL) {
         const unsigned char *key = NULL;
         size_t keylen = 0;
@@ -255,8 +324,7 @@ static int mac_set_ctx_params(void *mctx, const OSSL_PARAM params[])
         if (!OSSL_PARAM_get_octet_string_ptr(p, (const void **)&key, &keylen))
             return 0;
 
-        ret = GOST_digest_ctx_ctrl(gctx->dctx, EVP_MD_CTRL_SET_KEY,
-                              (int)keylen, (void *)key);
+        ret = mac_set_key(gctx, key, keylen);
         if (ret <= 0 && ret != -2)
             return 0;
     }

@@ -213,6 +213,31 @@ static int kdf_check(size_t keyout_len, size_t representation)
     return 1;
 }
 
+/*
+ * keyout_len is a multiple of 32, L is len (in bytes, <= keyout_len): the
+ * output is then cut to len by the caller
+ */
+static void kdf_derive_len(unsigned char *keyout, size_t keyout_len,
+                           size_t len,
+                           const gost2012_hash_ctx *inner,
+                           const gost2012_hash_ctx *outer,
+                           const unsigned char *label, size_t label_len,
+                           const unsigned char *seed, size_t seed_len,
+                           size_t representation)
+{
+    unsigned char len_repr[4];
+    kdf_message m;
+    size_t iters = keyout_len / 32, i;
+
+    kdf_message_init(&m, len_repr, len, label, label_len, seed,
+                     seed_len, representation);
+    for (i = 1; i + 1 <= iters; i += 2)
+        kdf_two(keyout + 32 * (i - 1), keyout + 32 * i, inner, outer,
+                &m, (uint32_t)i, &m, (uint32_t)(i + 1));
+    if (i == iters)
+        kdf_one(keyout + 32 * (i - 1), inner, outer, &m, (uint32_t)i);
+}
+
 static void kdf_derive(unsigned char *keyout, size_t keyout_len,
                        const gost2012_hash_ctx *inner,
                        const gost2012_hash_ctx *outer,
@@ -220,17 +245,8 @@ static void kdf_derive(unsigned char *keyout, size_t keyout_len,
                        const unsigned char *seed, size_t seed_len,
                        size_t representation)
 {
-    unsigned char len_repr[4];
-    kdf_message m;
-    size_t iters = keyout_len / 32, i;
-
-    kdf_message_init(&m, len_repr, keyout_len, label, label_len, seed,
-                     seed_len, representation);
-    for (i = 1; i + 1 <= iters; i += 2)
-        kdf_two(keyout + 32 * (i - 1), keyout + 32 * i, inner, outer,
-                &m, (uint32_t)i, &m, (uint32_t)(i + 1));
-    if (i == iters)
-        kdf_one(keyout + 32 * (i - 1), inner, outer, &m, (uint32_t)i);
+    kdf_derive_len(keyout, keyout_len, keyout_len, inner, outer, label,
+                   label_len, seed, seed_len, representation);
 }
 
 int gost_kdftree2012_256(unsigned char *keyout, size_t keyout_len,
@@ -317,5 +333,38 @@ int gost_kdftree2012_256_keyedn(unsigned char *const keyout[],
 
     OPENSSL_cleanse(&inner, sizeof(inner));
     OPENSSL_cleanse(&outer, sizeof(outer));
+    return 1;
+}
+
+int gost_kdftree2012_256_len(unsigned char *keyout, size_t keyout_len,
+                             const unsigned char *key, size_t keylen,
+                             const unsigned char *label, size_t label_len,
+                             const unsigned char *seed, size_t seed_len,
+                             const size_t representation)
+{
+    gost2012_hash_ctx inner, outer;
+    size_t full = (keyout_len + 31) / 32 * 32;
+    unsigned char *buf = keyout;
+
+    /* L in bits fits in 32 bits, i in R bytes */
+    if (keyout_len == 0 || keyout_len > 0x1fffffff
+        || representation < 1 || representation > 4
+        || (representation < 4
+            && full / 32 > (((size_t)1 << (8 * representation)) - 1))) {
+        GOSTerr(GOST_F_GOST_KDFTREE2012_256, GOST_R_INVALID_BUFFER_SIZE);
+        return 0;
+    }
+    if (full != keyout_len && (buf = OPENSSL_malloc(full)) == NULL)
+        return 0;
+
+    kdf_hmac_setup(&inner, &outer, key, keylen);
+    kdf_derive_len(buf, full, keyout_len, &inner, &outer, label, label_len,
+                   seed, seed_len, representation);
+    OPENSSL_cleanse(&inner, sizeof(inner));
+    OPENSSL_cleanse(&outer, sizeof(outer));
+    if (buf != keyout) {
+        memcpy(keyout, buf, keyout_len);
+        OPENSSL_clear_free(buf, full);
+    }
     return 1;
 }

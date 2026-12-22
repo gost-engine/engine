@@ -45,7 +45,7 @@ int GOST_cipher_block_size(const GOST_cipher *c)
 
 int GOST_cipher_mode(const GOST_cipher *c)
 {
-    return c != NULL ? (c->flags & EVP_CIPH_MODE) : 0;
+    return GOST_cipher_flags(c) & EVP_CIPH_MODE;
 }
 
 int GOST_cipher_ctx_size(const GOST_cipher *c)

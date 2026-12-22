@@ -73,6 +73,10 @@ static int magma_cipher_do_cbc(GOST_cipher_ctx *ctx, unsigned char *out,
                                const unsigned char *in, size_t inl);
 static int magma_cipher_do_ctr(GOST_cipher_ctx *ctx, unsigned char *out,
                                const unsigned char *in, size_t inl);
+static int magma_cipher_do_ofb(GOST_cipher_ctx *ctx, unsigned char *out,
+                               const unsigned char *in, size_t inl);
+static int magma_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
+                               const unsigned char *in, size_t inl);
 
 static int magma_cipher_do_ctr_acpkm_omac(GOST_cipher_ctx *ctx, unsigned char *out,
                                const unsigned char *in, size_t inl);
@@ -243,6 +247,34 @@ GOST_cipher magma_cbc_cipher = {
         EVP_CIPH_CUSTOM_IV,
     .init = magma_cipher_init,
     .do_cipher = magma_cipher_do_cbc,
+};
+
+/*
+ * GOST R 34.13-2015 OFB (5.3) and CFB (5.5) of Magma with s = n, the IV of
+ * one block (m = n). An IV of z blocks is z messages with one block of it.
+ */
+GOST_cipher magma_ofb_cipher = {
+    .nid = NID_magma_ofb,
+    .template = &gost_template_cipher,
+    .block_size = 1,
+    .iv_len = 8,
+    .flags = EVP_CIPH_OFB_MODE |
+        EVP_CIPH_CUSTOM_IV |
+        EVP_CIPH_NO_PADDING,
+    .init = magma_cipher_init,
+    .do_cipher = magma_cipher_do_ofb,
+};
+
+GOST_cipher magma_cfb_cipher = {
+    .nid = NID_magma_cfb,
+    .template = &gost_template_cipher,
+    .block_size = 1,
+    .iv_len = 8,
+    .flags = EVP_CIPH_CFB_MODE |
+        EVP_CIPH_CUSTOM_IV |
+        EVP_CIPH_NO_PADDING,
+    .init = magma_cipher_init,
+    .do_cipher = magma_cipher_do_cfb,
 };
 
 /* Implementation of GOST 28147-89 in MAC (imitovstavka) mode */
@@ -807,6 +839,60 @@ static int magma_cipher_do_cbc(GOST_cipher_ctx *ctx, unsigned char *out,
             inl -= 8;
         }
     }
+    return 1;
+}
+
+/*
+ * MAGMA in OFB mode: the register (the IV) is encrypted, the result is the
+ * gamma and the next register. A partial block is continued by the next
+ * call (num).
+ */
+static int magma_cipher_do_ofb(GOST_cipher_ctx *ctx, unsigned char *out,
+                               const unsigned char *in, size_t inl)
+{
+    struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    unsigned char *iv = GOST_cipher_ctx_iv_noconst(ctx);
+    unsigned int num = GOST_cipher_ctx_num(ctx);
+    size_t i;
+
+    for (i = 0; i < inl; i++) {
+        if (num == 0)
+            magmacrypt(&(c->cctx), iv, iv);
+        out[i] = in[i] ^ iv[num];
+        num = (num + 1) % 8;
+    }
+    GOST_cipher_ctx_set_num(ctx, num);
+    return 1;
+}
+
+/*
+ * MAGMA in CFB mode: the gamma is the encrypted register, the register is
+ * then the block of ciphertext. The gamma of a partial block is kept in buf.
+ */
+static int magma_cipher_do_cfb(GOST_cipher_ctx *ctx, unsigned char *out,
+                               const unsigned char *in, size_t inl)
+{
+    struct ossl_gost_cipher_ctx *c = GOST_cipher_ctx_get_cipher_data(ctx);
+    unsigned char *iv = GOST_cipher_ctx_iv_noconst(ctx);
+    unsigned char *gamma = GOST_cipher_ctx_buf_noconst(ctx);
+    unsigned int num = GOST_cipher_ctx_num(ctx);
+    int enc = GOST_cipher_ctx_encrypting(ctx);
+    size_t i;
+
+    for (i = 0; i < inl; i++) {
+        unsigned char cipher;
+
+        if (num == 0)
+            magmacrypt(&(c->cctx), iv, gamma);
+        /* in and out can be the same */
+        cipher = enc ? in[i] ^ gamma[num] : in[i];
+        out[i] = in[i] ^ gamma[num];
+        iv[num] = cipher;
+        num = (num + 1) % 8;
+    }
+    if (num == 0)
+        OPENSSL_cleanse(gamma, 8);
+    GOST_cipher_ctx_set_num(ctx, num);
     return 1;
 }
 

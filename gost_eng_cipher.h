@@ -23,6 +23,8 @@ extern GOST_eng_cipher ENG_CIPHER_NAME(magma_ctr_acpkm_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(magma_ctr_acpkm_omac_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(magma_ecb_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(magma_cbc_cipher);
+extern GOST_eng_cipher ENG_CIPHER_NAME(magma_ofb_cipher);
+extern GOST_eng_cipher ENG_CIPHER_NAME(magma_cfb_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(magma_mgm_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(grasshopper_ecb_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(grasshopper_cbc_cipher);
