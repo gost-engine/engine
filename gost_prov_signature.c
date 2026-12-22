@@ -58,6 +58,18 @@ typedef struct {
     EVP_MD_CTX *mdctx;
     EVP_MD *md;
     int operation;
+
+    /*
+     * The algorithms of a signature OID (id-tc26-signwithdigest-...): the
+     * digest is part of the algorithm, NULL for the algorithms of a key
+     * type, where the digest is set by the caller.
+     */
+    const char *fixed_md;
+    /* sign_message_init or verify_message_init: tbs is the message */
+    int message;
+    /* the signature to check by verify_message_final */
+    unsigned char *sig;
+    size_t siglen;
 } GOST_SIGNATURE_CTX;
 
 typedef struct {
@@ -81,6 +93,7 @@ static void signature_free(void *vctx)
     EVP_MD_CTX_free(ctx->mdctx);
     EVP_MD_free(ctx->md);
     OPENSSL_free(ctx->propq);
+    OPENSSL_free(ctx->sig);
     keymgmt_free(ctx->key_data);
     OPENSSL_free(ctx);
 }
@@ -163,8 +176,31 @@ static int signature_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         && !OSSL_PARAM_get_utf8_string(p, &pmdname, sizeof(mdname)))
         return 0;
 
-    if ((p != NULL || propsp != NULL) && !signature_setup_md(ctx, mdname, mdprops))
+    if (ctx->fixed_md != NULL) {
+        /* the digest is the one of the algorithm, it cannot be changed */
+        if (p != NULL && ctx->md != NULL && !EVP_MD_is_a(ctx->md, mdname))
+            return 0;
+        p = NULL;
+        if (propsp != NULL && ctx->key_data != NULL
+            && !signature_setup_md(ctx, ctx->fixed_md, mdprops))
+            return 0;
+    } else if ((p != NULL || propsp != NULL)
+               && !signature_setup_md(ctx, mdname, mdprops)) {
         return 0;
+    }
+
+    p = OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_SIGNATURE);
+    if (p != NULL) {
+        void *sig = NULL;
+        size_t siglen = 0;
+
+        if (ctx->fixed_md == NULL || ctx->operation != VERIFY_OPERATION
+            || !OSSL_PARAM_get_octet_string(p, &sig, 0, &siglen))
+            return 0;
+        OPENSSL_free(ctx->sig);
+        ctx->sig = sig;
+        ctx->siglen = siglen;
+    }
 
     return 1;
 }
@@ -252,6 +288,7 @@ static const OSSL_PARAM *signature_gettable_ctx_params(void *vctx, void *provctx
 static int signature_signverify_init(GOST_SIGNATURE_CTX *ctx, void *key_data,
                                      const OSSL_PARAM params[], int operation)
 {
+    keymgmt_free(ctx->key_data);
     ctx->key_data = keymgmt_dup(key_data,
                                 (OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS |
                                  (operation == SIGN_OPERATION ?
@@ -261,6 +298,15 @@ static int signature_signverify_init(GOST_SIGNATURE_CTX *ctx, void *key_data,
         return 0;
 
     ctx->operation = operation;
+    ctx->message = 0;
+    OPENSSL_free(ctx->sig);
+    ctx->sig = NULL;
+    ctx->siglen = 0;
+
+    /* also checks the type of the key */
+    if (ctx->fixed_md != NULL
+        && !signature_setup_md(ctx, ctx->fixed_md, NULL))
+        return 0;
 
     if (!signature_set_ctx_params(ctx, params))
         return 0;
@@ -502,7 +548,205 @@ static const OSSL_PARAM *signature_settable_ctx_params(void *vctx, void *provctx
     return signature_settable_params;
 }
 
+/*
+ * The algorithms of the signature OIDs: GOST R 34.10 with its digest, as
+ * id-tc26-signwithdigest-gost3410-2012-256 (RFC 9215) and
+ * id-GostR3411-94-with-GostR3410-2001 (RFC 4491). They are fetched by the
+ * OID of the signature, which is not split into a digest and a key type
+ * (OBJ_find_sigid_algs), and sign the message (EVP_PKEY_sign_message_*,
+ * EVP_PKEY_verify_message_*) or its digest (EVP_PKEY_sign).
+ */
+static void *signature_newctx_fixed(void *vprovctx, const char *propq,
+                                    const char *mdname)
+{
+    GOST_SIGNATURE_CTX *ctx = signature_newctx(vprovctx, propq);
+
+    if (ctx != NULL)
+        ctx->fixed_md = mdname;
+    return ctx;
+}
+
+static void *signature_newctx_94_2001(void *vprovctx, const char *propq)
+{
+    return signature_newctx_fixed(vprovctx, propq, SN_id_GostR3411_94);
+}
+
+static void *signature_newctx_2012_256(void *vprovctx, const char *propq)
+{
+    return signature_newctx_fixed(vprovctx, propq, SN_id_GostR3411_2012_256);
+}
+
+static void *signature_newctx_2012_512(void *vprovctx, const char *propq)
+{
+    return signature_newctx_fixed(vprovctx, propq, SN_id_GostR3411_2012_512);
+}
+
+static const char **signature_key_types_2001(void)
+{
+    static const char *types[] = { SN_id_GostR3410_2001, NULL };
+
+    return types;
+}
+
+static const char **signature_key_types_2012_256(void)
+{
+    static const char *types[] = { SN_id_GostR3410_2012_256, NULL };
+
+    return types;
+}
+
+static const char **signature_key_types_2012_512(void)
+{
+    static const char *types[] = { SN_id_GostR3410_2012_512, NULL };
+
+    return types;
+}
+
+static int signature_message_init(void *vctx, void *provkey,
+                                  const OSSL_PARAM params[], int operation)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL || ctx->fixed_md == NULL
+        || !signature_digest_signverify_init(ctx, NULL, provkey, params,
+                                             operation))
+        return 0;
+    ctx->message = 1;
+    return 1;
+}
+
+static int signature_sign_message_init(void *vctx, void *provkey,
+                                       const OSSL_PARAM params[])
+{
+    return signature_message_init(vctx, provkey, params, SIGN_OPERATION);
+}
+
+static int signature_verify_message_init(void *vctx, void *provkey,
+                                         const OSSL_PARAM params[])
+{
+    return signature_message_init(vctx, provkey, params, VERIFY_OPERATION);
+}
+
+static int signature_sign_message_update(void *vctx, const unsigned char *data,
+                                         size_t datalen)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL || !ctx->message)
+        return 0;
+    return signature_digest_sign_update(ctx, data, datalen);
+}
+
+static int signature_sign_message_final(void *vctx, unsigned char *sig,
+                                        size_t *siglen, size_t sigsize)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL || !ctx->message)
+        return 0;
+    return signature_digest_sign_final(ctx, sig, siglen, sigsize);
+}
+
+static int signature_verify_message_update(void *vctx,
+                                           const unsigned char *data,
+                                           size_t datalen)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL || !ctx->message)
+        return 0;
+    return signature_digest_verify_update(ctx, data, datalen);
+}
+
+static int signature_verify_message_final(void *vctx)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    /* the signature is given with OSSL_SIGNATURE_PARAM_SIGNATURE */
+    if (ctx == NULL || !ctx->message || ctx->sig == NULL)
+        return 0;
+    return signature_digest_verify_final(ctx, ctx->sig, ctx->siglen);
+}
+
+/* After sign_message_init tbs is the message, after sign_init its digest */
+static int signature_sign_fixed(void *vctx, unsigned char *sig, size_t *siglen,
+                                size_t sigsize, const unsigned char *tbs,
+                                size_t tbslen)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL)
+        return 0;
+    if (!ctx->message)
+        return signature_sign(ctx, sig, siglen, sigsize, tbs, tbslen);
+    if (sig == NULL)
+        return signature_digest_sign_final(ctx, NULL, siglen, sigsize);
+    return signature_digest_sign_update(ctx, tbs, tbslen)
+        && signature_digest_sign_final(ctx, sig, siglen, sigsize);
+}
+
+static int signature_verify_fixed(void *vctx, const unsigned char *sig,
+                                  size_t siglen, const unsigned char *tbs,
+                                  size_t tbslen)
+{
+    GOST_SIGNATURE_CTX *ctx = vctx;
+
+    if (ctx == NULL)
+        return 0;
+    if (!ctx->message)
+        return signature_verify(ctx, sig, siglen, tbs, tbslen);
+    return signature_digest_verify_update(ctx, tbs, tbslen)
+        && signature_digest_verify_final(ctx, sig, siglen);
+}
+
+static const OSSL_PARAM signature_settable_params_fixed[] = {
+    OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PROPERTIES, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_SIGNATURE, NULL, 0),
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM *signature_settable_ctx_params_fixed(void *vctx,
+                                                             void *provctx)
+{
+    return signature_settable_params_fixed;
+}
+
 typedef void (*fptr_t)(void);
+#define FIXED_SIGNATURE_FUNCTIONS(name, keys)                                   \
+static const OSSL_DISPATCH fixed_##name##_functions[] = {                     \
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (fptr_t)signature_newctx_##name },            \
+    { OSSL_FUNC_SIGNATURE_FREECTX, (fptr_t)signature_free },                    \
+    { OSSL_FUNC_SIGNATURE_QUERY_KEY_TYPES, (fptr_t)signature_key_types_##keys },\
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (fptr_t)signature_sign_init },             \
+    { OSSL_FUNC_SIGNATURE_SIGN, (fptr_t)signature_sign_fixed },                 \
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (fptr_t)signature_verify_init },         \
+    { OSSL_FUNC_SIGNATURE_VERIFY, (fptr_t)signature_verify_fixed },             \
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT,                                    \
+      (fptr_t)signature_sign_message_init },                                    \
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,                                  \
+      (fptr_t)signature_sign_message_update },                                  \
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL,                                   \
+      (fptr_t)signature_sign_message_final },                                   \
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT,                                  \
+      (fptr_t)signature_verify_message_init },                                  \
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,                                \
+      (fptr_t)signature_verify_message_update },                                \
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL,                                 \
+      (fptr_t)signature_verify_message_final },                                 \
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (fptr_t)signature_get_ctx_params },   \
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS,                                  \
+      (fptr_t)signature_gettable_ctx_params },                                  \
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (fptr_t)signature_set_ctx_params },   \
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS,                                  \
+      (fptr_t)signature_settable_ctx_params_fixed },                            \
+    { 0, NULL }                                                                 \
+}
+
+FIXED_SIGNATURE_FUNCTIONS(94_2001, 2001);
+FIXED_SIGNATURE_FUNCTIONS(2012_256, 2012_256);
+FIXED_SIGNATURE_FUNCTIONS(2012_512, 2012_512);
+
 static const OSSL_DISPATCH id_signature_functions[] = {
     { OSSL_FUNC_SIGNATURE_NEWCTX, (fptr_t)signature_newctx },
     { OSSL_FUNC_SIGNATURE_FREECTX, (fptr_t)signature_free },
@@ -524,29 +768,31 @@ static const OSSL_DISPATCH id_signature_functions[] = {
 };
 
 const OSSL_ALGORITHM GOST_prov_signature[] = {
+    /* the key types: the digest is set by the caller */
+    { SN_id_GostR3410_2001, NULL, id_signature_functions },
+    { SN_id_GostR3410_2012_256, NULL, id_signature_functions },
+    { SN_id_GostR3410_2012_512, NULL, id_signature_functions },
+    /* the signature OIDs: the digest is part of the algorithm */
     {
-        SN_id_GostR3410_2001
-        ":" SN_id_GostR3411_94_with_GostR3410_2001
+        SN_id_GostR3411_94_with_GostR3410_2001
         ":" LN_id_GostR3411_94_with_GostR3410_2001
         ":" OID_id_GostR3411_94_with_GostR3410_2001,
         NULL,
-        id_signature_functions
+        fixed_94_2001_functions
     },
     {
-        SN_id_GostR3410_2012_256
-        ":" SN_id_tc26_signwithdigest_gost3410_2012_256
+        SN_id_tc26_signwithdigest_gost3410_2012_256
         ":" LN_id_tc26_signwithdigest_gost3410_2012_256
         ":" OID_id_tc26_signwithdigest_gost3410_2012_256,
         NULL,
-        id_signature_functions
+        fixed_2012_256_functions
     },
     {
-        SN_id_GostR3410_2012_512
-        ":" SN_id_tc26_signwithdigest_gost3410_2012_512
+        SN_id_tc26_signwithdigest_gost3410_2012_512
         ":" LN_id_tc26_signwithdigest_gost3410_2012_512
         ":" OID_id_tc26_signwithdigest_gost3410_2012_512,
         NULL,
-        id_signature_functions
+        fixed_2012_512_functions
     },
     {
         ALG_NAME_GOST_MAC,

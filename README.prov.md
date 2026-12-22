@@ -67,10 +67,16 @@ pem2der decoder already implemented by OpenSSL default provider.
 
 PrivateKeyInfo can only be loaded in pkcs8 format without decryption.
 
-Signature:
-- SN_id_GostR3410_2001, "id-GostR3411-94-with-GostR3410-2001", "GOST R 34.11-94 with GOST R 34.10-2001", "1.2.643.2.2.3"
-- SN_id_GostR3410_2012_256, "id-tc26-signwithdigest-gost3410-2012-256", "GOST R 34.10-2012 with GOST R 34.11-2012 (256 bit)", "1.2.643.7.1.1.3.2"
-- gost2012_256, "id-tc26-signwithdigest-gost3410-2012-512", "GOST R 34.10-2012 with GOST R 34.11-2012 (512 bit)", "1.2.643.7.1.1.3.3"
+Signature, by key type (the digest is set by the caller, as with
+`EVP_DigestSign*` and `EVP_PKEY_sign`):
+- gost2001, gost2012_256, gost2012_512
+
+Signature, by the OID of the signature (the digest is part of the algorithm;
+`EVP_PKEY_sign_message_*`, `EVP_PKEY_verify_message_*`, and `EVP_PKEY_sign`
+of the digest):
+- "id-GostR3411-94-with-GostR3410-2001", "GOST R 34.11-94 with GOST R 34.10-2001", "1.2.643.2.2.3"
+- "id-tc26-signwithdigest-gost3410-2012-256", "GOST R 34.10-2012 with GOST R 34.11-2012 (256 bit)", "1.2.643.7.1.1.3.2"
+- "id-tc26-signwithdigest-gost3410-2012-512", "GOST R 34.10-2012 with GOST R 34.11-2012 (512 bit)", "1.2.643.7.1.1.3.3"
 
 Keyexchange:
 - ECDHE, the default: the shared secret of TLS 1.3
