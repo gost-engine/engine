@@ -23,7 +23,7 @@ struct gost_cmac_ctx_st {
     int nlast_block;
 };
 
-static const unsigned char zero_iv[EVP_MAX_BLOCK_LENGTH];
+static const unsigned char zero_iv[EVP_MAX_BLOCK_LENGTH] = { 0 };
 
 /* K1 from L, K2 from K1: shift left by one bit, then xor with R */
 static void make_kn(unsigned char *k, const unsigned char *l, int bl)

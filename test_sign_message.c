@@ -130,7 +130,7 @@ static void test(const struct test *t, EVP_PKEY *other)
     EVP_PKEY_CTX *ctx = NULL;
     EVP_MD *md = EVP_MD_fetch(NULL, t->digest, NULL);
     unsigned char sig[128], sig2[128], dgst[64], bad[sizeof(msg)];
-    size_t siglen = sizeof(sig), siglen2 = sizeof(sig2), len;
+    size_t siglen = sizeof(sig), siglen2 = sizeof(sig2), len = 0;
     unsigned int dlen = 0;
 
     check(alg != NULL && bysn != NULL && pkey != NULL, t->sn,
