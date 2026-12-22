@@ -129,6 +129,7 @@ add_integration_test(NAME test_bad_input ${WITH_ENGINE} ${WITH_PROVIDER}
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_mac_paramset ${WITH_PROVIDER})
 add_integration_test(NAME test_kdf ${WITH_PROVIDER})
+add_integration_test(NAME test_sign_message ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 add_integration_test(NAME test_key_transport ${WITH_PROVIDER})
