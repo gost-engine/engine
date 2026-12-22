@@ -108,15 +108,20 @@ static void pin_library(void)
                              | GET_MODULE_HANDLE_EX_FLAG_PIN,
                              (LPCSTR)&instances, &module);
 #else
+    /*
+     * The handle is kept and never closed: that is what keeps the library
+     * where there is no RTLD_NODELETE. It is kept in a variable, not
+     * dropped, so that it is not taken for a leak.
+     */
+    static void *pinned;
     Dl_info info;
 
-    /* the handle is not closed, this is enough where there is no NODELETE */
-    if (dladdr(&instances, &info) != 0)
-        (void)dlopen(info.dli_fname, RTLD_NOW
+    if (pinned == NULL && dladdr(&instances, &info) != 0)
+        pinned = dlopen(info.dli_fname, RTLD_NOW
 # ifdef RTLD_NODELETE
-                     | RTLD_NODELETE
+                        | RTLD_NODELETE
 # endif
-                     );
+                        );
 #endif
 }
 
