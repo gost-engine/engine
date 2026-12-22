@@ -8,7 +8,7 @@
 # there and the definitions of this architecture.
 
 option(GOST_ENABLE_SSSE3 "Build SSSE3 implementations of Kuznyechik and GOST 28147-89/Magma for CPUs without AVX2, and PCLMULQDQ for MGM (selected at run time)" OFF)
-option(GOST_ENABLE_AVX2 "Build AVX2 implementations of Kuznyechik (also with GFNI), GOST 28147-89/Magma and elliptic curve scalar multiplication (with AVX-IFMA or FMA), and PCLMULQDQ for MGM (selected at run time)" OFF)
+option(GOST_ENABLE_AVX2 "Build AVX2 implementations of Kuznyechik (also with GFNI), GOST 28147-89/Magma, MGM (with VPCLMULQDQ) and elliptic curve scalar multiplication (with AVX-IFMA or FMA), and PCLMULQDQ for MGM (selected at run time)" OFF)
 option(GOST_ENABLE_AVX512 "Build AVX-512 implementations of Kuznyechik and Streebog (with GFNI), GOST 28147-89/Magma, MGM (with VPCLMULQDQ) and elliptic curve scalar multiplication (with IFMA) (selected at run time)" OFF)
 
 if(NOT GOST_ENABLE_SSSE3 AND NOT GOST_ENABLE_AVX2 AND NOT GOST_ENABLE_AVX512)
@@ -21,7 +21,7 @@ if(NOT GOST_ENABLE_SSSE3)
   add_compile_definitions(GRASSHOPPER_NO_SSSE3 GOST89_NO_SSSE3)
 endif()
 if(NOT GOST_ENABLE_AVX2)
-  add_compile_definitions(GRASSHOPPER_NO_AVX2 GOST89_NO_AVX2)
+  add_compile_definitions(GRASSHOPPER_NO_AVX2 GOST89_NO_AVX2 GOST_MGM_NO_AVX2)
 endif()
 # PCLMULQDQ (SSSE3 era) for MGM comes with either
 if(NOT GOST_ENABLE_SSSE3 AND NOT GOST_ENABLE_AVX2)
