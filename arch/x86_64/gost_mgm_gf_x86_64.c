@@ -16,16 +16,21 @@
 /*
  * The code is built when the compiler supports per-function target
  * attributes and is selected at run time. Define GOST_MGM_NO_CLMUL to
- * disable it, GOST_MGM_NO_AVX512 to keep PCLMULQDQ only.
+ * disable it, GOST_MGM_NO_AVX2 and GOST_MGM_NO_AVX512 to leave out the
+ * 256-bit and the 512-bit VPCLMULQDQ code.
  */
 #if !defined(GOST_MGM_NO_CLMUL) \
   && (defined(__clang__) || defined(_MSC_VER) \
       || (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))))
 # define GOST_MGM_CLMUL
-# if !defined(GOST_MGM_NO_AVX512) && (defined(__clang__) || defined(_MSC_VER) \
-      || (defined(__GNUC__) && __GNUC__ >= 8))
-#  define GOST_MGM_AVX512
-#  define GOST_MGM_AVX2
+/* VPCLMULQDQ: GCC 8 or higher */
+# if defined(__clang__) || defined(_MSC_VER) || (defined(__GNUC__) && __GNUC__ >= 8)
+#  if !defined(GOST_MGM_NO_AVX2)
+#   define GOST_MGM_AVX2
+#  endif
+#  if !defined(GOST_MGM_NO_AVX512)
+#   define GOST_MGM_AVX512
+#  endif
 # endif
 #endif
 

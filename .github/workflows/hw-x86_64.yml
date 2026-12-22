@@ -106,15 +106,15 @@ jobs:
                     # Haswell: AVX2, FMA, PCLMULQDQ
                     - cpu: hsw
                       expect: magma=avx2 kuznyechik=avx2 mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
-                    # Alder Lake: + GFNI, VPCLMULQDQ, no AVX-512
+                    # Alder Lake: + GFNI, VPCLMULQDQ (256-bit MGM), no AVX-512
                     - cpu: adl
-                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=avx2 streebog=generic gost94=avx2 ec=avx2-fma
                     # Arrow Lake and Sierra Forest (E-cores only): + AVX-IFMA,
                     # no AVX-512
                     - cpu: arl
-                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx-ifma
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=avx2 streebog=generic gost94=avx2 ec=avx-ifma
                     - cpu: srf
-                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=pclmul streebog=generic gost94=avx2 ec=avx-ifma
+                      expect: magma=avx2 kuznyechik=avx2-gfni mgm=avx2 streebog=generic gost94=avx2 ec=avx-ifma
                     # Skylake-SP: AVX-512 F, BW, VL without VBMI, GFNI, IFMA
                     - cpu: skx
                       expect: magma=avx2 kuznyechik=avx2 mgm=pclmul streebog=generic gost94=avx2 ec=avx2-fma
