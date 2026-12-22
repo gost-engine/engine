@@ -16,7 +16,11 @@
 #define cGREEN  "\033[1;32m"
 #define cNORM   "\033[m"
 
-static const unsigned char key[32] = "0123456789abcdef0123456789abcdef";
+/* "0123456789abcdef" twice, without the NUL of a string (MSVC C4295) */
+static const unsigned char key[32] = {
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+};
 static unsigned char data[1024];
 static int failures;
 
