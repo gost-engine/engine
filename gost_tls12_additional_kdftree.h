@@ -11,6 +11,16 @@ int gost_kdftree2012_256(unsigned char *keyout, size_t keyout_len,
                          const size_t representation);
 
 /*
+ * KDF_TREE_GOSTR3411_2012_256 (RFC 7836 4.4) of any length up to the limit
+ * of R: L is keyout_len * 8, the keying material is cut to it
+ */
+GOST_INTERNAL int gost_kdftree2012_256_len(unsigned char *keyout, size_t keyout_len,
+                                           const unsigned char *key, size_t keylen,
+                                           const unsigned char *label, size_t label_len,
+                                           const unsigned char *seed, size_t seed_len,
+                                           const size_t representation);
+
+/*
  * The HMAC key of gost_kdftree2012_256() prepared for several derivations
  * with the same key: h, N and Sigma of the inner and the outer hash after
  * the K ^ ipad and K ^ opad blocks. Secret: clear with OPENSSL_cleanse().

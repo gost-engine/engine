@@ -299,6 +299,8 @@ static const OSSL_ALGORITHM *gost_operation(void *vprovctx,
         return GOST_prov_asym_cipher;
     case OSSL_OP_RAND:
         return GOST_prov_rands;
+    case OSSL_OP_KDF:
+        return GOST_prov_kdfs;
     }
     return NULL;
 }

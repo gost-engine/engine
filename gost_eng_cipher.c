@@ -120,6 +120,8 @@ static const GOST_cipher *gost_cipher_from_nid(int nid)
         &grasshopper_ctr_acpkm_cipher,
         &grasshopper_ctr_acpkm_omac_cipher,
         &magma_cbc_cipher,
+        &magma_ofb_cipher,
+        &magma_cfb_cipher,
         &grasshopper_cbc_cipher,
         &magma_ecb_cipher,
         &grasshopper_ecb_cipher,
@@ -225,6 +227,8 @@ DEF_CIPHER(magma_ctr_acpkm_cipher);
 DEF_CIPHER(magma_ctr_acpkm_omac_cipher);
 DEF_CIPHER(magma_ecb_cipher);
 DEF_CIPHER(magma_cbc_cipher);
+DEF_CIPHER(magma_ofb_cipher);
+DEF_CIPHER(magma_cfb_cipher);
 DEF_CIPHER(magma_mgm_cipher);
 DEF_CIPHER(grasshopper_ecb_cipher);
 DEF_CIPHER(grasshopper_cbc_cipher);

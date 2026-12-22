@@ -200,6 +200,22 @@ static const unsigned char Em_cbc[] = {
     0x61,0x83,0xe2,0xcc,0xa9,0x76,0xa4,0xba,0xbe,0x9c,0xe8,0x7d,0x6f,0xa7,0x3c,0xf2,
 };
 
+/*
+ * GOST R 34.13-2015 A.2.3 (OFB) and A.2.5 (CFB) of Magma have an IV of two
+ * blocks: the odd blocks of the message depend only on the first block of
+ * the IV. These are the blocks 1 and 3 of the examples, with the first
+ * block of the IV (iv_cbc).
+ */
+static const unsigned char Pm_odd[] = {
+    0x92,0xde,0xf0,0x6b,0x3c,0x13,0x0a,0x59,0x4a,0x98,0xfb,0x2e,0x67,0xa8,0x02,0x4c,
+};
+static const unsigned char Em_ofb_odd[] = {
+    0xdb,0x37,0xe0,0xe2,0x66,0x90,0x3c,0x83,0xa0,0xf8,0x30,0x62,0x43,0x0e,0x32,0x7e,
+};
+static const unsigned char Em_cfb_odd[] = {
+    0xdb,0x37,0xe0,0xe2,0x66,0x90,0x3c,0x83,0x24,0xbd,0xd2,0x03,0x53,0x15,0xd3,0x8b,
+};
+
 /* IV is half CNT size. */
 static const unsigned char iv_ctr[]	= { 0x12,0x34,0x56,0x78,0x90,0xab,0xce,0xf0 };
 /* Third of IV from GOST R 34.13-2015 А.2.4 (Impossible to use full 192-bit IV.) */
@@ -324,6 +340,28 @@ static struct testcase {
 	.key = Km,
 	.expected = Em_cbc,
 	.size = sizeof(Pm),
+	.iv = iv_cbc,
+	.iv_size = sizeof(iv_cbc),
+    },
+    {
+	.algname = SN_magma_ofb,
+	.block = 8,
+	.stream = 1,
+	.plaintext = Pm_odd,
+	.key = Km,
+	.expected = Em_ofb_odd,
+	.size = sizeof(Pm_odd),
+	.iv = iv_cbc,
+	.iv_size = sizeof(iv_cbc),
+    },
+    {
+	.algname = SN_magma_cfb,
+	.block = 8,
+	.stream = 1,
+	.plaintext = Pm_odd,
+	.key = Km,
+	.expected = Em_cfb_odd,
+	.size = sizeof(Pm_odd),
 	.iv = iv_cbc,
 	.iv_size = sizeof(iv_cbc),
     },
@@ -617,11 +655,13 @@ static int test_reuse(const EVP_CIPHER *type, const char *name,
 static unsigned int expected_mode_for_cipher(const char *name)
 {
     if (strcmp(name, SN_id_Gost28147_89) == 0
-        || strcmp(name, SN_grasshopper_cfb) == 0)
+        || strcmp(name, SN_grasshopper_cfb) == 0
+        || strcmp(name, SN_magma_cfb) == 0)
         return EVP_CIPH_CFB_MODE;
     if (strcmp(name, SN_gost89_cnt) == 0
         || strcmp(name, SN_gost89_cnt_12) == 0
-        || strcmp(name, SN_grasshopper_ofb) == 0)
+        || strcmp(name, SN_grasshopper_ofb) == 0
+        || strcmp(name, SN_magma_ofb) == 0)
         return EVP_CIPH_OFB_MODE;
     if (strcmp(name, SN_grasshopper_ecb) == 0
         || strcmp(name, SN_magma_ecb) == 0)

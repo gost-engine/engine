@@ -103,6 +103,8 @@ GOST_eng_cipher *gost_cipher_array[] = {
     &ENG_CIPHER_NAME(magma_ecb_cipher),
     &ENG_CIPHER_NAME(grasshopper_mgm_cipher),
     &ENG_CIPHER_NAME(magma_cbc_cipher),
+    &ENG_CIPHER_NAME(magma_ofb_cipher),
+    &ENG_CIPHER_NAME(magma_cfb_cipher),
     &ENG_CIPHER_NAME(magma_ctr_cipher),
     &ENG_CIPHER_NAME(magma_ctr_acpkm_cipher),
     &ENG_CIPHER_NAME(magma_ctr_acpkm_omac_cipher),

@@ -8,6 +8,7 @@ set(GOST_TEST_LAUNCHER "" CACHE STRING "Command list that runs the test programs
 set(TEST_ENVIRONMENT_COMMON
         TLS13_PATCHED_OPENSSL=${TLS13_PATCHED_OPENSSL}
         TLS12_PATCHED_OPENSSL=${TLS12_PATCHED_OPENSSL}
+        CMS_PATCHED_OPENSSL=${CMS_PATCHED_OPENSSL}
         CMAKE_CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
         PERL5LIB=${CMAKE_CURRENT_SOURCE_DIR}/test
         OPENSSL_PROGRAM=${OPENSSL_PROGRAM}
@@ -120,11 +121,14 @@ add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
 find_package(Threads REQUIRED)
 add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto Threads::Threads)
+add_integration_test(NAME test_kexp15 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_bad_input ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_mac_paramset ${WITH_PROVIDER})
+add_integration_test(NAME test_kdf ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 add_integration_test(NAME test_key_transport ${WITH_PROVIDER})

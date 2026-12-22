@@ -12,7 +12,7 @@ my $target = $ARGV[0] // '';
 unless (grep { $_ eq $target } @valid_target) {
     skip_all("Unknown test mode '$target' - expected one of @valid_target");
 }
-plan(16);
+plan(17);
 use Cwd 'abs_path';
 use File::Basename 'dirname';
 use File::Spec;
@@ -235,9 +235,15 @@ subtest 'block ciphers with feedback' => sub {
     # Magma with another mode, IV of three blocks
     my @magma_cbc = ('1234567890abcdef' . '234567890abcdef1' . '34567890abcdef12',
                      '96d1b05eea683919' . 'aff76129abb937b9' . '5058b4a1c4bc0019' . '20b78b1a7cd7e667');
-    my @magma_cfb = ('1234567890abcdef' . '234567890abcdef1',
-                     'db37e0e266903c83' . '0d46644c1f9a089c' . '24bdd2035315d38b' . 'bcc0321421075505');
-    plan(2 * @kuznyechik + 4);
+    my $magma_iv = '1234567890abcdef' . '234567890abcdef1';
+    my @magma = (
+        [ 'A.2.3', 'magma-ofb',
+          'db37e0e266903c83' . '0d46644c1f9a089c' . 'a0f83062430e327e' . 'c824efb8bd4fdb05' ],
+        [ 'A.2.5', 'magma-cfb',
+          'db37e0e266903c83' . '0d46644c1f9a089c' . '24bdd2035315d38b' . 'bcc0321421075505' ],
+    );
+    my @magma_cfb = ($magma_iv, $magma[1][2]);
+    plan(2 * @kuznyechik + 2 * @magma + 4);
 
     foreach my $test (@kuznyechik) {
         my ($no, $alg, $cipher) = @$test;
@@ -247,12 +253,20 @@ subtest 'block ciphers with feedback' => sub {
         is(enc_chains($dec, 16, $kuznyechik_iv, $cipher), $kuznyechik_data, "GOST R 34.13-2015 $no: $alg decrypt");
     }
 
+    foreach my $test (@magma) {
+        my ($no, $alg, $cipher) = @$test;
+        my $enc = sub { enc_cmd($alg, $magma_key, $_[0]) };
+        my $dec = sub { $enc->(@_) =~ s/ -e / -d /r };
+        is(enc_chains($enc, 8, $magma_iv, $magma_data), $cipher, "GOST R 34.13-2015 $no: $alg encrypt");
+        is(enc_chains($dec, 8, $magma_iv, $cipher), $magma_data, "GOST R 34.13-2015 $no: $alg decrypt");
+    }
+
     my $enc = sub { enc_cmd('magma-cbc', $magma_key, $_[0]) };
     my $dec = sub { $enc->(@_) =~ s/ -e / -d /r };
     is(enc_chains($enc, 8, $magma_cbc[0], $magma_data), $magma_cbc[1], "GOST R 34.13-2015 A.2.4: magma-cbc encrypt");
     is(enc_chains($dec, 8, @magma_cbc), $magma_data, "GOST R 34.13-2015 A.2.4: magma-cbc decrypt");
 
-    # There is no magma-cfb. Magma is GOST 28147-89 with one set of S-boxes
+    # The same with gost89: Magma is GOST 28147-89 with one set of S-boxes
     # and the other order of bytes, in the blocks and in the words of the key
     local $ENV{CRYPT_PARAMS} = 'id-tc26-gost-28147-param-Z';
     my $key = reverse_blocks(4, $magma_key);
@@ -319,6 +333,47 @@ subtest 'HMAC and PRF' => sub {
         is_output(hmac_cmd($md, $key), $t1, "RFC 7836 B.$no: PRF_IPSEC_PRFPLUS with $md, T1");
         write_file("$tmp.dat", pack("H*", $t1 . $s . '02'));
         is_output(hmac_cmd($md, $key), $t2, "RFC 7836 B.$no: PRF_IPSEC_PRFPLUS with $md, T2");
+    }
+};
+
+# The KDFs of RFC 7836 4.4 and 4.5 as KDFs of the provider (openssl kdf)
+subtest 'KDF' => sub {
+    skip_all("the engine has no KDFs") if $target ne 'provider';
+    plan(6);
+    my $key = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+    my $label = '26bdb878';
+    my $seed = 'af21434145656378';
+    my $kdf = sub {
+        my ($alg, $len, @opts) = @_;
+        my $out = run("$openssl_bin kdf -binary -keylen $len -kdfopt hexkey:$key"
+                      . " -kdfopt hexlabel:$label -kdfopt hexseed:$seed"
+                      . join('', map { " -kdfopt $_" } @opts) . " $alg");
+        return unpack("H*", $out);
+    };
+
+    is($kdf->('KDF_GOSTR3411_2012_256', 32),
+       'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9',
+       "RFC 7836 B.9: KDF_GOSTR3411_2012_256");
+    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 64),
+       '22b6837845c6bef65ea71672b2658310' . '86d3c76aebe6dae91cad51d83f79d16b' .
+       '074c9330599d7f8d712fca54392f4ddd' . 'e93751206b3584c8f43f9e6dc51531f9',
+       "RFC 7836 B.10: KDF_TREE_GOSTR3411_2012_256, R = 1, L = 512");
+    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 32),
+       $kdf->('KDF_GOSTR3411_2012_256', 32), "KDF_TREE with R = 1, L = 256 is KDF_GOSTR3411_2012_256");
+
+    # Other R and L than in the RFC: made of HMAC_GOSTR3411_2012_256 (B.1)
+    foreach my $test ([ 2, 40 ], [ 3, 33 ], [ 4, 100 ]) {
+        my ($r, $len) = @$test;
+        my $l = sprintf("%x", $len * 8);
+        $l = (length($l) % 2 ? '0' : '') . $l;
+        my $expected = '';
+        for (my $i = 1; length($expected) < 2 * $len; $i++) {
+            write_file("$tmp.dat", pack("H*", sprintf("%0" . 2 * $r . "x", $i)
+                                        . $label . '00' . $seed . $l));
+            $expected .= unpack("H*", run(hmac_cmd('md_gost12_256', $key)));
+        }
+        is($kdf->('KDF_TREE_GOSTR3411_2012_256', $len, 'r:' . 8 * $r),
+           substr($expected, 0, 2 * $len), "KDF_TREE_GOSTR3411_2012_256, R = $r, L = " . 8 * $len);
     }
 };
 

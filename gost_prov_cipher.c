@@ -665,6 +665,8 @@ MAKE_FUNCTIONS(grasshopper_ofb_cipher);
 MAKE_FUNCTIONS(grasshopper_ctr_cipher);
 MAKE_FUNCTIONS(magma_ecb_cipher);
 MAKE_FUNCTIONS(magma_cbc_cipher);
+MAKE_FUNCTIONS(magma_ofb_cipher);
+MAKE_FUNCTIONS(magma_cfb_cipher);
 MAKE_FUNCTIONS(magma_ctr_cipher);
 MAKE_FUNCTIONS(magma_ctr_acpkm_cipher);
 MAKE_FUNCTIONS(magma_ctr_acpkm_omac_cipher);
@@ -672,6 +674,8 @@ MAKE_FUNCTIONS(magma_mgm_cipher);
 MAKE_FUNCTIONS(grasshopper_ctr_acpkm_cipher);
 MAKE_FUNCTIONS(grasshopper_ctr_acpkm_omac_cipher);
 MAKE_FUNCTIONS(grasshopper_mgm_cipher);
+MAKE_FUNCTIONS(magma_kexp15_cipher);
+MAKE_FUNCTIONS(kuznyechik_kexp15_cipher);
 
 /* The OSSL_ALGORITHM for the provider's operation query function */
 const OSSL_ALGORITHM GOST_prov_ciphers[] = {
@@ -687,6 +691,8 @@ const OSSL_ALGORITHM GOST_prov_ciphers[] = {
     { SN_grasshopper_ctr, NULL, grasshopper_ctr_cipher_functions },
     { SN_magma_ecb, NULL, magma_ecb_cipher_functions },
     { SN_magma_cbc, NULL, magma_cbc_cipher_functions },
+    { SN_magma_ofb, NULL, magma_ofb_cipher_functions },
+    { SN_magma_cfb, NULL, magma_cfb_cipher_functions },
     { SN_magma_ctr, NULL, magma_ctr_cipher_functions },
     { SN_magma_ctr_acpkm ":1.2.643.7.1.1.5.1.1", NULL,
       magma_ctr_acpkm_cipher_functions },
@@ -706,11 +712,10 @@ const OSSL_ALGORITHM GOST_prov_ciphers[] = {
      * gost_cryptopro_keybag.c. */
     { SN_CRYPTOPRO_KEYBAG_UNWRAP ":" OID_CRYPTOPRO_KEYBAG_UNWRAP, NULL,
       cryptopro_keybag_unwrap_cipher_functions },
-#if 0                           /* Not yet implemented */
+    /* KExp15/KImp15, R 1323565.1.017-2018 */
     { SN_magma_kexp15 ":1.2.643.7.1.1.7.1.1", NULL,
       magma_kexp15_cipher_functions },
     { SN_kuznyechik_kexp15 ":1.2.643.7.1.1.7.2.1", NULL,
       kuznyechik_kexp15_cipher_functions },
-#endif
     { NULL , NULL, NULL }
 };

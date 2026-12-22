@@ -36,7 +36,7 @@ my @test_types = ( $ARGV[0] ? 'conf' : (),
                      ? ( 'standalone-provider-conf', 'standalone-provider-args' )
                      : () ) );
 
-plan(19 * scalar @test_types);
+plan(25 * scalar @test_types);
 
 # prepare data for 
 my $F;
@@ -93,6 +93,7 @@ my %executors = (
             my %opts = @_;
             my $cmd = "openssl dgst $opts{-args}"
                 . " -mac $opts{-mac} -macopt key:$opts{-key}"
+                . (defined $opts{-paramset} ? " -macopt paramset:$opts{-paramset}" : "")
                 . (defined $opts{-size} ? " -sigopt size:$opts{-size}" : "")
                 . " $opts{-infile}";
 
@@ -108,6 +109,7 @@ my %executors = (
         mac_cmd => sub {
             my %opts = @_;
             my $cmd = "openssl mac $opts{-args} -macopt key:$opts{-key}"
+                . (defined $opts{-paramset} ? " -macopt paramset:$opts{-paramset}" : "")
                 . (defined $opts{-size} ? " -macopt size:$opts{-size}" : "")
                 . " -in $opts{-infile} $opts{-mac}";
 
@@ -202,6 +204,29 @@ foreach my $test_type (@test_types) {
                                       -infile => "$ARGV[0]-testdata.dat",
                                       -result => substr("be4453ec1ec327be",0,$i*2));
           unless (is(`$cmd`, $expected, "GOST MAC parameters 2012 - size $i bytes")) {
+              diag("Command was: $cmd");
+          }
+      }
+
+      # The parameter set (S-box) of the MAC, RFC 4357 10.3 and RFC 7836.
+      # The values are from this code (the engine and the provider give the
+      # same); A and Z are the defaults of gost-mac and gost-mac-12.
+      my @paramsets = (
+          [ 'gost-mac-12', 'GOST-MAC-12-gost-mac-12', 'id-Gost28147-89-CryptoPro-A-ParamSet', '2ee8d13d' ],
+          [ 'gost-mac', 'GOST-MAC-gost-mac', '1.2.643.2.2.31.2', '1f0d453b' ],
+          [ 'gost-mac', 'GOST-MAC-gost-mac', '1.2.643.2.2.31.3', 'a37880fe' ],
+          [ 'gost-mac', 'GOST-MAC-gost-mac', '1.2.643.2.2.31.4', '66ec7e82' ],
+          [ 'gost-mac', 'GOST-MAC-gost-mac', 'id-Gost28147-89-TestParamSet', 'f6497585' ],
+          [ 'gost-mac', 'GOST-MAC-gost-mac', 'id-tc26-gost-28147-param-Z', 'be4453ec' ],
+      );
+      foreach my $t (@paramsets) {
+          my ($mac, $name, $paramset, $result) = @$t;
+          $cmd = $mac_cmd->(-mac => $mac, -key => $key, -paramset => $paramset,
+                            -args => $module_args, -infile => "$ARGV[0]-testdata.dat");
+          $expected = $mac_expected->(-mac => $name,
+                                      -infile => "$ARGV[0]-testdata.dat",
+                                      -result => $result);
+          unless (is(`$cmd`, $expected, "$mac with $paramset")) {
               diag("Command was: $cmd");
           }
       }

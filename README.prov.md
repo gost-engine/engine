@@ -18,11 +18,15 @@ Symmetric ciphers:
 -   kuznyechik-ctr
 -   magma-ecb
 -   magma-cbc
+-   magma-ofb
+-   magma-cfb
 -   magma-ctr
 -   magma-ctr-acpkm
 -   magma-ctr-acpkm-omac
 -   kuznyechik-ctr-acpkm
 -   kuznyechik-ctr-acpkm-omac
+-   magma-kexp15, kuznyechik-kexp15 (KExp15/KImp15 of R 1323565.1.017-2018;
+    the key is the MAC key followed by the key of the cipher, 64 bytes)
 
 Hashes:
 
@@ -32,8 +36,8 @@ Hashes:
 
 MACs:
 
--   gost-mac
--   gost-mac-12
+-   gost-mac, gost-mac-12 (the parameter `paramset` selects the S-box, a name
+    or an OID of RFC 4357 or RFC 7836)
 -   magma-mac
 -   kuznyechik-mac
 -   kuznyechik-ctr-acpkm-omac
@@ -77,6 +81,15 @@ Keyexchange:
 With the `openssl` command:
 
     openssl pkeyutl -derive -inkey my.pem -peerkey peer.pem -pkeyopt hexkdf-ukm:1d80603c8544c727 -pkeyopt vko:256
+
+Key derivation functions (`openssl kdf`, `EVP_KDF`), RFC 7836 4.4 and 4.5
+(R 50.1.113-2016):
+- KDF_TREE_GOSTR3411_2012_256: parameters `key`, `label`, `seed` and `r`, the
+  length of the counter in bits (8, 16, 24 or 32, 8 by default); any length
+  of the output up to the limit of `r`
+- KDF_GOSTR3411_2012_256: the same with R = 1, 32 bytes of output
+
+    openssl kdf -keylen 64 -kdfopt hexkey:... -kdfopt hexlabel:26bdb878 -kdfopt hexseed:... KDF_TREE_GOSTR3411_2012_256
 
 Random generator:
 - GOST-HASH-DRBG: R 1323565.1.006-2017 with GOST R 34.11-2012
@@ -123,9 +136,9 @@ a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patch
 
 ## TODO, not requiring additional OpenSSL support
 
--   Support for these operations using GOST keys:
-    -   ASYM_CIPHER (encryption and decryption using GOST keys)
-    
+-   The key wraps of RFC 4357 (CryptoPro and None KeyWrap) as ciphers; CMS
+    of RFC 4490 uses them in the key agreement.
+
 ## TODO, which requires additional OpenSSL support
 
 -   CMS with key agreement (KeyAgreeRecipientInfo), and the MAC of the
