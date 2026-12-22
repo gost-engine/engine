@@ -11,9 +11,24 @@ name: CI (x86-64 CPU variants)
 #    code (test_hw), so a path cannot be skipped unnoticed.
 # The AArch64 code is tested by hw-arm64.yml.
 
+# Only when the x86-64 code, the tables it is called through (*_hw.*), the
+# generic code that calls them, the CPU feature detection or this test
+# changes; workflow_dispatch runs it by hand.
 on:
     push:
+        paths:
+            - 'arch/**'
+            - '*_hw.*'
+            - 'gost_cpucap.*'
+            - 'gost_simd_wipe.h'
+            - '.github/workflows/hw-x86_64.yml'
     pull_request:
+        paths:
+            - 'arch/**'
+            - '*_hw.*'
+            - 'gost_cpucap.*'
+            - 'gost_simd_wipe.h'
+            - '.github/workflows/hw-x86_64.yml'
     workflow_dispatch:
 
 env:
