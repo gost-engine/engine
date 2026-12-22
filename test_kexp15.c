@@ -129,7 +129,7 @@ static void test_cipher(const struct test *t)
     const EVP_CIPHER *ciph = EVP_get_cipherbyname(t->name);
     EVP_CIPHER_CTX *ctx;
     unsigned char out[64], bad[64];
-    int len, piece;
+    int len = 0, piece;
 
     if (ciph == NULL)
         ciph = fetched = EVP_CIPHER_fetch(NULL, t->name, NULL);

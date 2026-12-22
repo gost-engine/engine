@@ -6,7 +6,6 @@
  * See https://www.openssl.org/source/license.html for details
  */
 #include <string.h>
-#include <openssl/cmac.h>
 #include <openssl/conf.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -223,9 +222,13 @@ static int CMAC_ACPKM_Mesh(CMAC_ACPKM_CTX *ctx)
     ctx->num = 0;
     if (!CMAC_ACPKM_Master(ctx))
         return 0;
-    /* Restart cbc with new key */
-    if (!EVP_EncryptInit_ex(ctx->cctx, NULL, NULL, ctx->km,
-            EVP_CIPHER_CTX_iv(ctx->cctx)))
+    /*
+     * Restart cbc with new key, the chain goes on: the last block of the
+     * CBC output (tbl) is its IV, with no access to the IV of the context
+     * (EVP_CIPHER_CTX_iv() is deprecated, the updated IV is not there for
+     * the ciphers of the engine)
+     */
+    if (!EVP_EncryptInit_ex(ctx->cctx, NULL, NULL, ctx->km, ctx->tbl))
         return 0;
     return 1;
 }

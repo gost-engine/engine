@@ -6,7 +6,6 @@
  * See https://www.openssl.org/source/license.html for details
  */
 #include <string.h>
-#include <openssl/cmac.h>
 #include <openssl/conf.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -16,11 +15,12 @@
 #include "gost_fetch.h"
 #include "gost_tls12_additional.h"
 #include "gost_digest_details.h"
+#include "gost_cmac.h"
 
 #define min(a,b) (((a) < (b)) ? (a) : (b))
 
 typedef struct omac_ctx {
-    CMAC_CTX *cmac_ctx;
+    GOST_CMAC_CTX *cmac_ctx;
     size_t dgst_size;
     const char *cipher_name;
     int key_set;
@@ -47,7 +47,7 @@ typedef struct omac_ctx {
  */
 typedef struct omac_tlstree_st {
     gost_tlstree_cache cache;
-    CMAC_CTX *keyed;
+    GOST_CMAC_CTX *keyed;
     CRYPTO_RWLOCK *lock;
     int refs;
 } OMAC_TLSTREE;
@@ -76,7 +76,7 @@ static void omac_tlstree_release(OMAC_TLSTREE *t)
     CRYPTO_THREAD_unlock(t->lock);
     if (refs > 0)
         return;
-    CMAC_CTX_free(t->keyed);
+    gost_cmac_free(t->keyed);
     gost_tlstree_cache_clear(&t->cache);
     CRYPTO_THREAD_lock_free(t->lock);
     OPENSSL_free(t);
@@ -87,7 +87,7 @@ static void omac_tlstree_reset(OMAC_TLSTREE *t)
 {
     if (t == NULL || !CRYPTO_THREAD_write_lock(t->lock))
         return;
-    CMAC_CTX_free(t->keyed);
+    gost_cmac_free(t->keyed);
     t->keyed = NULL;
     gost_tlstree_cache_clear(&t->cache);
     CRYPTO_THREAD_unlock(t->lock);
@@ -103,7 +103,7 @@ static int omac_init(GOST_digest_ctx *ctx, const char *cipher_name)
     }
 
     /* the context can be initialized again when a key is set */
-    CMAC_CTX_free(c->cmac_ctx);
+    gost_cmac_free(c->cmac_ctx);
     omac_tlstree_release(c->tlstree);
     memset(c, 0, sizeof(OMAC_CTX));
     c->cipher_name = cipher_name;
@@ -140,7 +140,7 @@ static int omac_imit_update(GOST_digest_ctx *ctx, const void *data, size_t count
         return 0;
     }
 
-    return CMAC_Update(c->cmac_ctx, data, count);
+    return gost_cmac_update(c->cmac_ctx, data, count);
 }
 
 static int omac_imit_final(GOST_digest_ctx *ctx, unsigned char *md)
@@ -154,9 +154,11 @@ static int omac_imit_final(GOST_digest_ctx *ctx, unsigned char *md)
         return 0;
     }
 
-    CMAC_Final(c->cmac_ctx, mac, &mac_size);
+    if (!gost_cmac_final(c->cmac_ctx, mac, &mac_size))
+        return 0;
 
     memcpy(md, mac, c->dgst_size);
+    OPENSSL_cleanse(mac, sizeof(mac));
     return 1;
 }
 
@@ -185,18 +187,18 @@ static int omac_imit_copy(GOST_digest_ctx *to, const GOST_digest_ctx *from)
     }
     if (!c_from->cmac_ctx) {
         if (c_to->cmac_ctx) {
-            CMAC_CTX_free(c_to->cmac_ctx);
+            gost_cmac_free(c_to->cmac_ctx);
             c_to->cmac_ctx = NULL;
         }
         return 1;
     }
     if (c_to->cmac_ctx == c_from->cmac_ctx || !c_to->cmac_ctx) {
-        c_to->cmac_ctx = CMAC_CTX_new();
+        c_to->cmac_ctx = gost_cmac_new();
     }
     if (!c_to->cmac_ctx) {
         return 0;
     }
-    return CMAC_CTX_copy(c_to->cmac_ctx, c_from->cmac_ctx);
+    return gost_cmac_copy(c_to->cmac_ctx, c_from->cmac_ctx);
 }
 
 /* Clean up imit ctx */
@@ -205,7 +207,7 @@ static int omac_imit_cleanup(GOST_digest_ctx *ctx)
     OMAC_CTX *c = GOST_digest_ctx_data(ctx);
 
     if (c) {
-        CMAC_CTX_free(c->cmac_ctx);
+        gost_cmac_free(c->cmac_ctx);
         omac_tlstree_release(c->tlstree);
         memset(GOST_digest_ctx_data(ctx), 0, sizeof(OMAC_CTX));
     }
@@ -217,18 +219,18 @@ static int omac_key(OMAC_CTX * c, const EVP_CIPHER *cipher,
 {
     int ret = 0;
 
-    CMAC_CTX_free(c->cmac_ctx);
-    c->cmac_ctx = CMAC_CTX_new();
+    gost_cmac_free(c->cmac_ctx);
+    c->cmac_ctx = gost_cmac_new();
     if (c->cmac_ctx == NULL) {
         GOSTerr(GOST_F_OMAC_KEY, ERR_R_MALLOC_FAILURE);
         return 0;
     }
 
-    ret = CMAC_Init(c->cmac_ctx, key, key_size, cipher, NULL);
+    ret = gost_cmac_init(c->cmac_ctx, key, key_size, cipher);
     if (ret > 0) {
         c->key_set = 1;
     }
-    return 1;
+    return ret;
 }
 
 static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
@@ -359,8 +361,8 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
             if (ret == 2 && t != NULL && t->keyed != NULL) {
                 /* same key as for the previous record: copy the keyed CMAC */
                 if (c->cmac_ctx == NULL)
-                    c->cmac_ctx = CMAC_CTX_new();
-                ret = c->cmac_ctx != NULL && CMAC_CTX_copy(c->cmac_ctx, t->keyed);
+                    c->cmac_ctx = gost_cmac_new();
+                ret = c->cmac_ctx != NULL && gost_cmac_copy(c->cmac_ctx, t->keyed);
             } else if (ret) {
                 EVP_CIPHER *cipher;
 
@@ -371,8 +373,8 @@ static int omac_imit_ctrl(GOST_digest_ctx *ctx, int type, int arg, void *ptr)
                 EVP_CIPHER_free(cipher);
                 if (ret > 0 && t != NULL) {
                     if (t->keyed == NULL)
-                        t->keyed = CMAC_CTX_new();
-                    if (t->keyed != NULL && CMAC_CTX_copy(t->keyed, c->cmac_ctx))
+                        t->keyed = gost_cmac_new();
+                    if (t->keyed != NULL && gost_cmac_copy(t->keyed, c->cmac_ctx))
                         gost_tlstree_cache_installed(&t->cache);
                 }
             }

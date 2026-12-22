@@ -130,18 +130,52 @@ if (CMAKE_C_COMPILER_ID MATCHES "Clang")
   set(CMAKE_C_FLAGS_RELEASE -O2)
   set(CMAKE_C_FLAGS_DEBUG "-O0 -ggdb")
   set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -ggdb")
-  add_compile_options(-Werror -Wall -Wno-unused-parameter -Wno-unused-function -Qunused-arguments -Wno-deprecated-declarations -Wno-error=\#warnings)
+  add_compile_options(-Werror -Wall -Wno-unused-parameter -Wno-unused-function -Qunused-arguments -Wno-error=deprecated-declarations -Wno-error=\#warnings)
 elseif(CMAKE_C_COMPILER_ID MATCHES "GNU")
   set(CMAKE_C_FLAGS_RELEASE -O2)
   set(CMAKE_C_FLAGS_DEBUG "-O0 -ggdb")
   set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -ggdb")
-  add_compile_options(-Werror -Wall -Wno-unused-parameter -Wno-unused-function -Wno-error=unknown-pragmas -Wno-error=pragmas -Wno-deprecated-declarations -Wno-error=cpp)
+  add_compile_options(-Werror -Wall -Wno-unused-parameter -Wno-unused-function -Wno-error=unknown-pragmas -Wno-error=pragmas -Wno-error=deprecated-declarations -Wno-error=cpp)
 elseif(CMAKE_C_COMPILER_ID MATCHES "MSVC")
   add_definitions(-D_CRT_SECURE_NO_WARNINGS)
   add_definitions(-D_CRT_DEPRECATED_NO_WARNINGS)
   add_definitions(-D_CRT_NONSTDC_NO_WARNINGS)
   add_compile_options(/MP /WX /W4 /wd4100 /wd4267 /wd4206 /wd4706 /wd4244 /wd4115 /wd4996)
 endif()
+
+# The files that still use APIs deprecated by OpenSSL: the engine (the
+# ENGINE and EVP_PKEY_METHOD interfaces), the keys as EC_KEY (to be replaced
+# by keys of our own on EC_GROUP, EC_POINT and BIGNUM) and their tests. The
+# deprecation warnings are hidden there; anywhere else they are shown (not
+# errors), so a new use, or a function that OpenSSL deprecates next, is seen.
+set(GOST_DEPRECATED_API_SOURCES
+        # engine
+        gost_eng.c
+        gost_eng_cipher.c
+        gost_eng_digest.c
+        gost_eng_pmeth.c
+        gost_ameth.c
+        gost_pmeth.c
+        gost_cipher_ctx_evp.c
+        # EC_KEY
+        gost_ec_keyx.c
+        gost_ec_sign.c
+        gost_prov_asym_cipher.c
+        gost_prov_decoder.c
+        gost_prov_keyexch.c
+        gost_prov_keymgmt.c
+        # tests of the above
+        test_acpkm_omac.c
+        test_ciphers.c
+        test_curves.c
+        test_hw.c
+        test_params.c
+        test_sign.c
+        test_subgroup.c
+        test_threads.c
+        )
+set_property(SOURCE ${GOST_DEPRECATED_API_SOURCES} APPEND PROPERTY
+             COMPILE_DEFINITIONS OPENSSL_SUPPRESS_DEPRECATED)
 
 if (ASAN)
   message(STATUS "address and undefined behavior sanitizers enabled")
@@ -289,6 +323,8 @@ set(GOST_CORE_SOURCE_FILES
         gost_md.c
         gost_md2012.c
         gost_omac.c
+        gost_cmac.c
+        gost_cmac.h
         gost_omac_acpkm.c
         gost_gost2015.c
         gost_gost2015_omac.h
@@ -320,6 +356,7 @@ set(GOST_EC_SOURCE_FILES
 
 set (GOST_OMAC_SOURCE_FILES
         gost_omac.c
+        gost_cmac.c
         gost_omac_acpkm.c
         )
 
