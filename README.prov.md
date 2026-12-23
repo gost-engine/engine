@@ -140,6 +140,8 @@ CMS:
 With OpenSSL 3.x use the engine, all of that works with it except EncryptedData with
 a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patches.
 
+PKCS#7 signatures and time stamps (`openssl smime`, `openssl ts`, RFC 3161)
+
 ## TODO, not requiring additional OpenSSL support
 
 -   The key wraps of RFC 4357 (CryptoPro and None KeyWrap) as ciphers; CMS
@@ -149,7 +151,6 @@ a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patch
 
 -   CMS with key agreement (KeyAgreeRecipientInfo), and the MAC of the
     CTR-ACPKM-OMAC ciphers in EncryptedData.
--   Signatures of PKCS7 ("openssl smime -sign", time stamps).
 
 ## TODO, far future
 

@@ -1,0 +1,247 @@
+Time stamps (openssl ts -reply) with the digests of a provider, OpenSSL 4.0.
+
+Not in OpenSSL, 4.1 does not have it either. Upstream issue of the same:
+https://github.com/openssl/openssl/pull/30029 (open). The response is signed
+with PKCS#7, see openssl-pkcs7-provider-sign. Like it, needs the NID
+fallback for digests of a provider (pkcs12/openssl-pkcs12-provider-pbe-*.patch):
+without it "openssl ts -query -md_gost12_256" fails with "illegal zero
+content", because apps/ts.c uses EVP_MD_get_type().
+
+- ts_conf.c: digests, signer_digest and ess_cert_id_alg of the TSA
+  configuration were looked up with EVP_get_digestbyname() only
+  ("ts_CONF_invalid ... digests" for md_gost12_256). Now a digest it does not
+  know is fetched in the library context of TS_RESP_CTX.
+- ts_rsp_sign.c: TS_RESP_CTX keeps a reference to each digest
+  (EVP_MD_up_ref() in TS_RESP_CTX_set_signer_digest(), _add_md() and
+  _set_ess_cert_id_digest(), EVP_MD_free() in TS_RESP_CTX_free()). It kept
+  bare pointers, so a fetched digest could not be given to it. For the
+  built-in digests up_ref and free do nothing; a caller can still free its
+  digest after it is set.
+- apps/ts.c: SHA-256 as the default digest is for -query (and -verify)
+  only. 4.0 used it for -reply too, so signer_digest of the configuration
+  was never used, against openssl-ts(1). Without -<digest> and without
+  signer_digest the response is signed with SHA-256, as before.
+
+diff --git a/openssl/crypto/ts/ts_conf.c b/openssl/crypto/ts/ts_conf.c
+index f8d01813d..89cfa0001 100644
+--- a/openssl/crypto/ts/ts_conf.c
++++ b/openssl/crypto/ts/ts_conf.c
+@@ -15,6 +15,8 @@
+ #include <openssl/ts.h>
+ #include <openssl/conf_api.h>
+ 
++#include "ts_local.h"
++
+ /* Macro definitions for the configuration file. */
+ #define BASE_SECTION "tsa"
+ #define ENV_DEFAULT_TSA "default_tsa"
+@@ -117,6 +119,22 @@ end:
+ 
+ /* Function definitions for handling configuration options. */
+ 
++/*
++ * A digest of the configuration: a built-in one, else fetched (it can be
++ * one of a provider) in the library context of the response context. The
++ * response context keeps its own reference, *fetched is freed by the caller.
++ */
++static const EVP_MD *ts_CONF_get_md(TS_RESP_CTX *ctx, const char *name,
++                                    EVP_MD **fetched)
++{
++    const EVP_MD *md = EVP_get_digestbyname(name);
++
++    *fetched = NULL;
++    if (md == NULL)
++        md = *fetched = EVP_MD_fetch(ctx->libctx, name, ctx->propq);
++    return md;
++}
++
+ static void ts_CONF_lookup_fail(const char *name, const char *tag)
+ {
+     ERR_raise_data(ERR_LIB_TS, TS_R_VAR_LOOKUP_FAILURE, "%s::%s", name, tag);
+@@ -225,6 +243,7 @@ err:
+ int TS_CONF_set_signer_digest(CONF *conf, const char *section,
+     const char *md, TS_RESP_CTX *ctx)
+ {
++    EVP_MD *fetched = NULL;
+     int ret = 0;
+     const EVP_MD *sign_md = NULL;
+     if (md == NULL)
+@@ -233,7 +252,7 @@ int TS_CONF_set_signer_digest(CONF *conf, const char *section,
+         ts_CONF_lookup_fail(section, ENV_SIGNER_DIGEST);
+         goto err;
+     }
+-    sign_md = EVP_get_digestbyname(md);
++    sign_md = ts_CONF_get_md(ctx, md, &fetched);
+     if (sign_md == NULL) {
+         ts_CONF_invalid(section, ENV_SIGNER_DIGEST);
+         goto err;
+@@ -243,6 +262,7 @@ int TS_CONF_set_signer_digest(CONF *conf, const char *section,
+ 
+     ret = 1;
+ err:
++    EVP_MD_free(fetched);
+     return ret;
+ }
+ 
+@@ -328,12 +348,16 @@ int TS_CONF_set_digests(CONF *conf, const char *section, TS_RESP_CTX *ctx)
+         CONF_VALUE *val = sk_CONF_VALUE_value(list, i);
+         const char *extval = val->value ? val->value : val->name;
+         const EVP_MD *md;
++        EVP_MD *fetched = NULL;
++        int ok;
+ 
+-        if ((md = EVP_get_digestbyname(extval)) == NULL) {
++        if ((md = ts_CONF_get_md(ctx, extval, &fetched)) == NULL) {
+             ts_CONF_invalid(section, ENV_DIGESTS);
+             goto err;
+         }
+-        if (!TS_RESP_CTX_add_md(ctx, md))
++        ok = TS_RESP_CTX_add_md(ctx, md);
++        EVP_MD_free(fetched);
++        if (!ok)
+             goto err;
+     }
+ 
+@@ -440,6 +464,7 @@ int TS_CONF_set_ess_cert_id_chain(CONF *conf, const char *section,
+ int TS_CONF_set_ess_cert_id_digest(CONF *conf, const char *section,
+     TS_RESP_CTX *ctx)
+ {
++    EVP_MD *fetched = NULL;
+     int ret = 0;
+     const EVP_MD *cert_md = NULL;
+     const char *md = NCONF_get_string(conf, section, ENV_ESS_CERT_ID_ALG);
+@@ -447,7 +472,7 @@ int TS_CONF_set_ess_cert_id_digest(CONF *conf, const char *section,
+     if (md == NULL)
+         md = "sha256";
+ 
+-    cert_md = EVP_get_digestbyname(md);
++    cert_md = ts_CONF_get_md(ctx, md, &fetched);
+     if (cert_md == NULL) {
+         ts_CONF_invalid(section, ENV_ESS_CERT_ID_ALG);
+         goto err;
+@@ -458,5 +483,6 @@ int TS_CONF_set_ess_cert_id_digest(CONF *conf, const char *section,
+ 
+     ret = 1;
+ err:
++    EVP_MD_free(fetched);
+     return ret;
+ }
+diff --git a/openssl/crypto/ts/ts_rsp_sign.c b/openssl/crypto/ts/ts_rsp_sign.c
+index 1421275fd..4169c26a0 100644
+--- a/openssl/crypto/ts/ts_rsp_sign.c
++++ b/openssl/crypto/ts/ts_rsp_sign.c
+@@ -117,6 +117,21 @@ TS_RESP_CTX *TS_RESP_CTX_new(void)
+     return TS_RESP_CTX_new_ex(NULL, NULL);
+ }
+ 
++static void ts_md_free(EVP_MD *md)
++{
++    EVP_MD_free(md);
++}
++
++/*
++ * The context keeps a reference to each digest: one that is fetched can be
++ * freed by the caller after it is set. For the built-in digests the
++ * reference does nothing.
++ */
++static int ts_md_ref(const EVP_MD *md)
++{
++    return md == NULL || EVP_MD_up_ref((EVP_MD *)md);
++}
++
+ void TS_RESP_CTX_free(TS_RESP_CTX *ctx)
+ {
+     if (!ctx)
+@@ -128,7 +143,10 @@ void TS_RESP_CTX_free(TS_RESP_CTX *ctx)
+     OSSL_STACK_OF_X509_free(ctx->certs);
+     sk_ASN1_OBJECT_pop_free(ctx->policies, ASN1_OBJECT_free);
+     ASN1_OBJECT_free(ctx->default_policy);
+-    sk_EVP_MD_free(ctx->mds); /* No EVP_MD_free method exists. */
++    /* the digests are held with a reference, see TS_RESP_CTX_add_md() */
++    sk_EVP_MD_pop_free(ctx->mds, ts_md_free);
++    EVP_MD_free((EVP_MD *)ctx->signer_md);
++    EVP_MD_free((EVP_MD *)ctx->ess_cert_id_digest);
+     ASN1_INTEGER_free(ctx->seconds);
+     ASN1_INTEGER_free(ctx->millis);
+     ASN1_INTEGER_free(ctx->micros);
+@@ -163,6 +181,9 @@ int TS_RESP_CTX_set_signer_key(TS_RESP_CTX *ctx, EVP_PKEY *key)
+ 
+ int TS_RESP_CTX_set_signer_digest(TS_RESP_CTX *ctx, const EVP_MD *md)
+ {
++    if (!ts_md_ref(md))
++        return 0;
++    EVP_MD_free((EVP_MD *)ctx->signer_md);
+     ctx->signer_md = md;
+     return 1;
+ }
+@@ -215,8 +236,12 @@ int TS_RESP_CTX_add_md(TS_RESP_CTX *ctx, const EVP_MD *md)
+     if (ctx->mds == NULL
+         && (ctx->mds = sk_EVP_MD_new_null()) == NULL)
+         goto err;
+-    if (!sk_EVP_MD_push(ctx->mds, md))
++    if (!ts_md_ref(md))
++        return 0;
++    if (!sk_EVP_MD_push(ctx->mds, md)) {
++        EVP_MD_free((EVP_MD *)md);
+         goto err;
++    }
+ 
+     return 1;
+ err:
+@@ -905,6 +930,9 @@ err:
+ 
+ int TS_RESP_CTX_set_ess_cert_id_digest(TS_RESP_CTX *ctx, const EVP_MD *md)
+ {
++    if (!ts_md_ref(md))
++        return 0;
++    EVP_MD_free((EVP_MD *)ctx->ess_cert_id_digest);
+     ctx->ess_cert_id_digest = md;
+     return 1;
+ }
+diff --git a/openssl/apps/ts.c b/openssl/apps/ts.c
+index f231f16ef..d1c5c56c3 100644
+--- a/openssl/apps/ts.c
++++ b/openssl/apps/ts.c
+@@ -311,7 +311,11 @@ int ts_main(int argc, char **argv)
+     if (!app_RAND_load())
+         goto end;
+ 
+-    if (digestname == NULL)
++    /*
++     * The reply takes signer_digest of the TSA section (SHA-256 without
++     * it, see create_response()), so the default is for the others only.
++     */
++    if (digestname == NULL && mode != OPT_REPLY)
+         digestname = "sha256";
+     if (!opt_md(digestname, &md))
+         goto opthelp;
+@@ -717,6 +721,7 @@ static TS_RESP *create_response(CONF *conf, const char *section,
+     TS_RESP *response = NULL;
+     BIO *query_bio = NULL;
+     TS_RESP_CTX *resp_ctx = NULL;
++    EVP_MD *default_md = NULL;
+ 
+     if ((query_bio = BIO_new_file(queryfile, "rb")) == NULL)
+         goto end;
+@@ -733,6 +738,13 @@ static TS_RESP *create_response(CONF *conf, const char *section,
+     if (!TS_CONF_set_signer_key(conf, section, inkey, passin, resp_ctx))
+         goto end;
+ 
++    if (md == NULL && NCONF_get_string(conf, section, "signer_digest") == NULL) {
++        ERR_clear_error(); /* no signer_digest: SHA-256 */
++        md = default_md = EVP_MD_fetch(app_get0_libctx(), "sha256",
++                                       app_get0_propq());
++        if (md == NULL)
++            goto end;
++    }
+     if (md) {
+         if (!TS_RESP_CTX_set_signer_digest(resp_ctx, md))
+             goto end;
+@@ -768,6 +780,7 @@ end:
+         response = NULL;
+     }
+     TS_RESP_CTX_free(resp_ctx);
++    EVP_MD_free(default_md);
+     BIO_free_all(query_bio);
+     return response;
+ }

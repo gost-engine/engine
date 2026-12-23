@@ -21,7 +21,19 @@ if {[info exists env(ALG_LIST)]} {
 	switch -exact [test_target_name] {
 		"ccore" {set alg_list {gost2001:A gost2001:B gost2001:C gost2012_256:A gost2012_256:B gost2012_256:C gost2012_512:A gost2012_512:B}}
 		"open" {set alg_list {gost2001:A gost2001:B gost2001:C gost2012_256:A gost2012_256:B gost2012_256:C gost2012_512:A gost2012_512:B}}
+		"openprov" {set alg_list {gost2001:A gost2001:B gost2001:C gost2012_256:A gost2012_256:B gost2012_256:C gost2012_512:A gost2012_512:B}}
 	}
+}
+
+# The end of the SignerInfo: sMIMECapabilities and signatureAlgorithm. The
+# engine lists the GOST digests and GOST 28147-89 and writes the OID of the
+# key (RFC 4490 3.2); the provider has the capabilities of OpenSSL (no GOST
+# among them) and writes the signature OID.
+proc signer_info_oids {alg} {
+	if {[test_target_name] eq "openprov"} {
+		return [list [hash_with_sign_long_name $alg]]
+	}
+	return [list "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]]
 }
 
 foreach alg $alg_list {
@@ -63,7 +75,7 @@ test -createsfiles sign_$alg_fn.pem -skip {![file exist sign_$alg_fn.msg]} "Extr
 
 test -skip {![file exists sign_$alg_fn.pem]} "Checking oids in pkcs7 struct" {
 	extract_oids sign_$alg_fn.pem PEM
-} 0 [mkObjList [hash_long_name $alg] [hash_long_name $alg] "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]] 
+} 0 [mkObjList [hash_long_name $alg] [hash_long_name $alg] {*}[signer_info_oids $alg]]
 #[mkObjList [alg_hash $alg] [alg_hash $alg] hash_12_256 hash_12_512 hash_94 crypt89_cc [alg_id $alg]] 
 # hash_12_256 hash_12_512 hash_94 crypt89_cc are from sMIMECapabilities
 
@@ -155,7 +167,7 @@ test -createsfiles sign_det_$alg_fn.pem -skip {![file exist sign_det_$alg_fn.msg
 # 8. algorithm of current key
 test -skip {![file exists sign_det_$alg_fn.pem]} "Checking oids in pkcs7 struct" {
 	extract_oids sign_det_$alg_fn.pem PEM
-} 0 [mkObjList [hash_long_name $alg] [smime_hash_with_sign_long_name $ca_sign_alg] [alg_long_name $alg] [pubkey_long_name $alg] [param_hash_long_name [param_hash $alg]] [smime_hash_with_sign_long_name  $ca_sign_alg] [hash_long_name $alg] "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]]
+} 0 [mkObjList [hash_long_name $alg] [smime_hash_with_sign_long_name $ca_sign_alg] [alg_long_name $alg] [pubkey_long_name $alg] [param_hash_long_name [param_hash $alg]] [smime_hash_with_sign_long_name  $ca_sign_alg] [hash_long_name $alg] {*}[signer_info_oids $alg]]
 
 test -skip {![file exists sign_det_$alg_fn.pem]} "Verifying detached $alg signature" {
 	grep Veri [openssl "smime -verify -content sign.dat -inform PEM -in sign_det_$alg_fn.pem -out verified.txt -noverify"]
