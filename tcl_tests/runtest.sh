@@ -117,6 +117,16 @@ case "$TEST_TARGET_NAME" in
 		;;
 	gostprov)
 		BASE_TESTS="provider enc ca dgst tls13 pkcs8 req-newkey req-genpkey mac"
+		# PKCS#7 and time stamps need OpenSSL with the patches
+		# openssl-pkcs7-provider-sign and openssl-ts-provider-digests
+		if [ -n "$PKCS7_PATCHED_OPENSSL" ]; then
+			BASE_TESTS="$BASE_TESTS smime smime2 ts"
+		fi
+		# PKCS#12 with the ciphers of the provider needs patches/pkcs12,
+		# applied where TLS is patched
+		if [ -n "$TLS13_PATCHED_OPENSSL" ]; then
+			BASE_TESTS="$BASE_TESTS pkcs12"
+		fi
 		;;
 	*)
 		echo "No GOST-providing engine/provider found" 1>&2
