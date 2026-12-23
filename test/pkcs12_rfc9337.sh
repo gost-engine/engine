@@ -4,7 +4,8 @@
 # API (PKCS12_create + PKCS12_parse), this one exercises the CLI binary
 # the user actually invokes.
 #
-# For each (cipher, macalg) ∈ {kuznyechik-ctr-acpkm, magma-ctr-acpkm}
+# For each (cipher, macalg) ∈ {kuznyechik-ctr-acpkm, magma-ctr-acpkm and
+# their -omac variants}
 # × {md_gost12_256, md_gost12_512}: encode, decode, assert key+cert
 # come back and that the on-the-wire OIDs are GOST.
 #
@@ -28,7 +29,7 @@ PASS=secret
     -keyout key.pem -out cert.pem -nodes -days 1 \
     -subj "/CN=pkcs12-cli-test" >/dev/null 2>&1
 
-CIPHERS="kuznyechik-ctr-acpkm magma-ctr-acpkm"
+CIPHERS="kuznyechik-ctr-acpkm magma-ctr-acpkm kuznyechik-ctr-acpkm-omac magma-ctr-acpkm-omac"
 MACALGS="md_gost12_256 md_gost12_512"
 
 assert_roundtrip() {

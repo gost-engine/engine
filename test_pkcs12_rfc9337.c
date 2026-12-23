@@ -327,36 +327,6 @@ static int run_case(EVP_PKEY *pkey, X509 *cert,
     printf("  [%-22s / %s] ", cipher_name, macalg_name);
     fflush(stdout);
 
-    /*
-     * Phase 13 OMAC scope-gates:
-     *   (1) provider mode — gost_prov_cipher.c dispatches the OMAC
-     *       ciphers but the AEAD ctrl trio (TLS1_AAD/SET_TAG/GET_TAG)
-     *       used by p12_decr.c isn't yet translated to OSSL_PARAMs on
-     *       the provider side, so PKCS12_create's encrypt aborts.
-     *       Provider-side OMAC parity is queued separately.
-     *   (2) cross-mode fingerprint runs (RFC9337_FINGERPRINT_OUT set) —
-     *       provider.cnf can only emit 4 non-OMAC cells, so the
-     *       cross-mode diff against engine.cnf needs both sides to
-     *       limit to 4 cells.
-     * Skip rather than fail so the engine-mode regular run keeps
-     * exercising all 8 cells.
-     */
-    int is_omac = (cipher_nid == NID_kuznyechik_ctr_acpkm_omac
-                   || cipher_nid == NID_magma_ctr_acpkm_omac);
-    if (is_omac) {
-        const char *fp_path = getenv("RFC9337_FINGERPRINT_OUT");
-        int from_provider = 0;
-        EVP_CIPHER *probe = EVP_CIPHER_fetch(NULL, cipher_name, NULL);
-        if (probe != NULL) {
-            from_provider = (EVP_CIPHER_get0_provider(probe) != NULL);
-            EVP_CIPHER_free(probe);
-        }
-        if (from_provider || (fp_path != NULL && *fp_path != '\0')) {
-            printf("skip (provider/cross-mode: OMAC out of Phase 13 scope)\n");
-            return 0;
-        }
-    }
-
     PKCS12 *p12 = PKCS12_create(kPassword, "rfc9337-test", pkey, cert,
                                 NULL, cipher_nid, cipher_nid,
                                 2048, 2048, 0);

@@ -168,12 +168,18 @@ key bag.
 | Cipher                        | Engine 3.4 | Engine 3.6 | Provider 3.4 | Provider 3.6 | Provider 4.0 |
 |-------------------------------|:----------:|:----------:|:------------:|:------------:|:------------:|
 | `kuznyechik-ctr-acpkm`        | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `kuznyechik-ctr-acpkm-omac`   | ✓ | ✓ | — | — | — |
+| `kuznyechik-ctr-acpkm-omac`   | ✓ | ✓ | ? | ? | ✓ |
 | `magma-ctr-acpkm`             | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `magma-ctr-acpkm-omac`        | ✓ | ✓ | — | — | — |
+| `magma-ctr-acpkm-omac`        | ✓ | ✓ | ? | ? | ✓ |
 
 OpenSSL 4.0 dropped the engine API upstream, hence no `Engine 4.0`
 column.
+
+The OMAC ciphers with the provider are checked with OpenSSL 3.5.10 and
+4.0.0 patched as in CI (`test_pkcs12_rfc9337`, its CLI test and the
+cross-mode test): the engine and the provider read each other's PFX, and
+a changed byte of an encrypted bag gives "bad mac" with `-nomacver`.
+
 
 The shipping verification matrix — provider mode × non-OMAC ciphers ×
 3 OpenSSL versions (3.4 / 3.6 / 4.0) × 2 outer-MAC digests = 12
