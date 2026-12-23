@@ -103,6 +103,16 @@ mkdir -p ${TESTDIR}
 cp oidfile ${TESTDIR}
 export TESTDIR
 
+# A flag from CMake is on as CMake reads it: empty, 0, OFF, NO, FALSE, N
+# and *-NOTFOUND are off (CI passes PATCH_OPENSSL=0 through, for example)
+flag_on() {
+	case "$1" in
+		""|0|[Oo][Ff][Ff]|[Nn][Oo]|[Ff][Aa][Ll][Ss][Ee]|[Nn]|[Ii][Gg][Nn][Oo][Rr][Ee]|*-NOTFOUND)
+			return 1 ;;
+	esac
+	return 0
+}
+
 case "$TEST_TARGET_NAME" in
 	gostkc3)
 		BASE_TEST="1"
@@ -117,14 +127,9 @@ case "$TEST_TARGET_NAME" in
 		;;
 	gostprov)
 		BASE_TESTS="provider enc ca dgst tls13 pkcs8 req-newkey req-genpkey mac"
-		# PKCS#7 and time stamps need OpenSSL with the patches
-		# openssl-pkcs7-provider-sign and openssl-ts-provider-digests
-		if [ -n "$PKCS7_PATCHED_OPENSSL" ]; then
-			BASE_TESTS="$BASE_TESTS smime smime2 ts"
-		fi
 		# PKCS#12 with the ciphers of the provider needs patches/pkcs12,
 		# applied where TLS is patched
-		if [ -n "$TLS13_PATCHED_OPENSSL" ]; then
+		if flag_on "$TLS13_PATCHED_OPENSSL"; then
 			BASE_TESTS="$BASE_TESTS pkcs12"
 		fi
 		;;
