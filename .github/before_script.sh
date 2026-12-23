@@ -57,6 +57,10 @@ case "$OPENSSL_BRANCH" in
         # The same, not merged to OpenSSL (PR 30163)
         git apply patches/openssl-cms-key_enc_algorithm-4.0.patch
         git apply patches/openssl-cms-unprotected_attrs-4.0.patch
+        # PKCS#7 signatures and time stamps, not in OpenSSL (4.1 neither);
+        # 3.x signs them with the engine
+        git apply patches/openssl-pkcs7-provider-sign-4.0.patch
+        git apply patches/openssl-ts-provider-digests-4.0.patch
         ;;
 esac
 cd openssl
