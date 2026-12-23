@@ -132,7 +132,9 @@ static const GOST_cipher *gost_cipher_from_nid(int nid)
         &Gost28147_89_cnt_cipher,
         &Gost28147_89_cnt_12_cipher,
         &magma_kexp15_cipher,
-        &kuznyechik_kexp15_cipher
+        &kuznyechik_kexp15_cipher,
+        &gost89_none_keywrap_cipher,
+        &gost89_cryptopro_keywrap_cipher
     };
     size_t i;
 
@@ -240,3 +242,5 @@ DEF_CIPHER(grasshopper_ctr_acpkm_cipher);
 DEF_CIPHER(grasshopper_ctr_acpkm_omac_cipher);
 DEF_CIPHER(magma_kexp15_cipher);
 DEF_CIPHER(kuznyechik_kexp15_cipher);
+DEF_CIPHER(gost89_none_keywrap_cipher);
+DEF_CIPHER(gost89_cryptopro_keywrap_cipher);

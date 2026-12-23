@@ -36,4 +36,6 @@ extern GOST_eng_cipher ENG_CIPHER_NAME(grasshopper_ctr_acpkm_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(grasshopper_ctr_acpkm_omac_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(magma_kexp15_cipher);
 extern GOST_eng_cipher ENG_CIPHER_NAME(kuznyechik_kexp15_cipher);
+extern GOST_eng_cipher ENG_CIPHER_NAME(gost89_none_keywrap_cipher);
+extern GOST_eng_cipher ENG_CIPHER_NAME(gost89_cryptopro_keywrap_cipher);
 

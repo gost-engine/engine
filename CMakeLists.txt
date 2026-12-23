@@ -335,6 +335,7 @@ set(GOST_CORE_SOURCE_FILES
         gost_lcl.h
         gost_params.c
         gost_keyexpimp.c
+        gost_keywrap_cipher.c
         gost_digest.c
         gost_digest_ctx.c
         gost_cipher.c

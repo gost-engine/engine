@@ -258,6 +258,13 @@ public key field, it tries to use peerkey field from the context to
 compute shared key. In this case peerkey field should really contain
 peer public key.
 
+The key wraps of RFC 4357 are ciphers too: id-Gost28147-89-None-KeyWrap
+(6.1) and id-Gost28147-89-CryptoPro-KeyWrap (6.3). The key is the KEK, the
+IV is the UKM, the S-box comes from Gost28147-89-KeyWrapParameters
+(CryptoPro-A by default); encryption gives the wrapped key and its MAC, 36
+bytes, decryption takes them or Gost28147-89-EncryptedKey. CMS uses them to
+decrypt the key agreement of RFC 4490 (id-GostR3410-2001-CryptoPro-ESDH).
+
 Encrypt operation supports EVP_PKEY_CTRL_SET_IV operation as well.
 It can be used when some specific restriction on UKM are imposed by
 higher level protocol. For instance, description of GOST ciphersuites

@@ -27,6 +27,10 @@ Symmetric ciphers:
 -   kuznyechik-ctr-acpkm-omac
 -   magma-kexp15, kuznyechik-kexp15 (KExp15/KImp15 of R 1323565.1.017-2018;
     the key is the MAC key followed by the key of the cipher, 64 bytes)
+-   id-Gost28147-89-None-KeyWrap, id-Gost28147-89-CryptoPro-KeyWrap (the key
+    wraps of RFC 4357 6.1 and 6.3; the key is the KEK, the IV is the UKM, the
+    S-box comes from Gost28147-89-KeyWrapParameters, CryptoPro-A by default;
+    the wrapped key is followed by its MAC, 36 bytes)
 
 Hashes:
 
@@ -138,14 +142,19 @@ CMS:
 | Key agreement; EncryptedData with a MAC        | no | no | no |
 
 With OpenSSL 3.x use the engine, all of that works with it except EncryptedData with
-a MAC. Build with `-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patches.
+a MAC. The engine decrypts the key agreement of R 1323565.1.025-2019 (KExp15) and of
+RFC 4490 (id-GostR3410-2001-CryptoPro-ESDH with the key wraps of RFC 4357). Build with
+`-DCMS_PATCHED_OPENSSL=1` to run the tests that need the patches.
 
-PKCS#7 signatures and time stamps (`openssl smime`, `openssl ts`, RFC 3161)
-
-## TODO, not requiring additional OpenSSL support
-
--   The key wraps of RFC 4357 (CryptoPro and None KeyWrap) as ciphers; CMS
-    of RFC 4490 uses them in the key agreement.
+PKCS#7 signatures and time stamps (`openssl smime`, `openssl ts`, RFC 3161) need
+OpenSSL 4.0 with the patches of the CI: `patches/openssl-pkcs7-provider-sign-4.0.patch`
+and `patches/openssl-ts-provider-digests-4.0.patch`. They are not in OpenSSL, 4.1
+neither. With OpenSSL 3.x use the engine for them. Build
+with `-DPKCS7_PATCHED_OPENSSL=1` to run `test/09-pkcs7-ts.t` and the Tcl tests
+`smime`, `smime2` and `ts` with the provider.
+In the SignerInfo the provider writes the signature OID
+(`id-tc26-signwithdigest-gost3410-2012-*`), the engine the OID of the key
+(RFC 4490 3.2); each verifies the other.
 
 ## TODO, which requires additional OpenSSL support
 

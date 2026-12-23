@@ -197,6 +197,14 @@ typedef struct {
 
 DECLARE_ASN1_FUNCTIONS(GOST2015_CIPHER_PARAMS)
 
+/* Gost28147-89-KeyWrapParameters, RFC 4490 8.1 */
+typedef struct {
+    ASN1_OBJECT *enc_param_set;
+    ASN1_OCTET_STRING *ukm;
+} GOST_KEY_WRAP_PARAMS;
+
+DECLARE_ASN1_FUNCTIONS(GOST_KEY_WRAP_PARAMS)
+
 typedef struct {
     ASN1_OCTET_STRING *masked_priv_key;
     ASN1_OCTET_STRING *public_key;
@@ -355,6 +363,17 @@ extern GOST_cipher grasshopper_ctr_acpkm_cipher;
 extern GOST_cipher grasshopper_ctr_acpkm_omac_cipher;
 extern GOST_cipher magma_kexp15_cipher;
 extern GOST_cipher kuznyechik_kexp15_cipher;
+/* The key wraps of RFC 4357, not in OpenSSL: the engine makes the NIDs */
+# define SN_gost89_none_keywrap "id-Gost28147-89-None-KeyWrap"
+# define LN_gost89_none_keywrap "GOST 28147-89 key wrap without diversification"
+# define OID_gost89_none_keywrap "1.2.643.2.2.13.0"
+# define SN_gost89_cryptopro_keywrap "id-Gost28147-89-CryptoPro-KeyWrap"
+# define LN_gost89_cryptopro_keywrap "GOST 28147-89 CryptoPro key wrap"
+# define OID_gost89_cryptopro_keywrap "1.2.643.2.2.13.1"
+/* RFC 4357 10.4, the key agreement of RFC 4490 5.2 */
+# define OID_gost2001_cryptopro_esdh "1.2.643.2.2.96"
+extern GOST_cipher gost89_none_keywrap_cipher;
+extern GOST_cipher gost89_cryptopro_keywrap_cipher;
 
 /* Internal functions */
 EC_KEY * internal_ec_paramgen(int sign_param_nid);
@@ -407,6 +426,7 @@ extern GOST_digest magma_ctracpkm_mac;
 struct gost_nid_job {
     const char *sn;
     const char *ln;
+    const char *oid;            /* NULL: an object without an OID */
     void (*callback)(int nid);
     ASN1_OBJECT *asn1;
 };
@@ -415,6 +435,8 @@ typedef struct gost_nid_job GOST_NID_JOB;
 
 extern GOST_NID_JOB magma_mgm_NID;
 extern GOST_NID_JOB kuznyechik_mgm_NID;
+extern GOST_NID_JOB gost89_none_keywrap_NID;
+extern GOST_NID_JOB gost89_cryptopro_keywrap_NID;
 
 #endif
 /* vim: set expandtab cinoptions=\:0,l1,t0,g0,(0 sw=4 : */
