@@ -32,11 +32,13 @@ test "Digested data, 512 bits" {
 } 0 "Verification successful
 "
 
-test "CMS decrypt, Kuznyechik ACPKM+OMAC, KeyAgreement" {
+# KeyAgreeRecipientInfo: CMS of OpenSSL cannot do key agreement with the
+# keys of a provider, the engine only (see README.prov.md)
+test -skip {[string equal [test_target_name] openprov]} "CMS decrypt, Kuznyechik ACPKM+OMAC, KeyAgreement" {
 	grep "Enveloped" [openssl "cms -decrypt -debug_decrypt -in ./tc26_cms/encrypted_keyagree_a211.pem -inform PEM -inkey ./tc26_cms/recipient512_key.pem -recip ./tc26_cms/recipient512_cert.pem -originator ./tc26_cms/sender512_cert.pem"]
 } 0 $plain_str
 
-test "CMS decrypt, Magma ACPKM, KeyAgreement" {
+test -skip {[string equal [test_target_name] openprov]} "CMS decrypt, Magma ACPKM, KeyAgreement" {
 	grep "Enveloped" [openssl "cms -decrypt -debug_decrypt -in ./tc26_cms/encrypted_keyagree_a221.pem -inform PEM -inkey ./tc26_cms/recipient256_key.pem -recip ./tc26_cms/recipient256_cert.pem -originator ./tc26_cms/sender256_cert.pem"]
 } 0 $plain_str
 
