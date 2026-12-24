@@ -1,73 +1,394 @@
 PKCS#7 signatures (openssl smime -sign, time stamps) with the keys of a
 provider, OpenSSL 4.0.
 
-Not in OpenSSL, 4.1 does not have it either. The same problem for ML-DSA,
-SLH-DSA and Ed25519 (issues #27339, #28774) is fixed by
-https://github.com/openssl/openssl/pull/34227 (open, for 4.2): it handles
-only keys without a separate digest (default digest "UNDEF"), so keys of a
-provider with a digest of their own still fail there. This patch is the rest;
-a version on top of #34227 is checked with master.
+Three parts:
+
+1. Backport of https://github.com/openssl/openssl/pull/34227 "pkcs7: support
+   signature schemes without a separate digest" by Duc Anh Luu (open, for
+   4.2; commit 6960a956d as of December 2026), fixing issues #27339 and
+   #28774. PKCS#7 signs and verifies with keys that sign the data directly
+   (ML-DSA, SLH-DSA, Ed25519: default digest "UNDEF"). Only the code
+   (crypto/pkcs7); the documentation, CHANGES.md and the tests of the PR are
+   left out. Fitted to 4.0: one hunk of PKCS7_signatureVerify() (the public
+   key is taken before the digest, the second lookup is removed) and the
+   declaration in pk7_local.h.
+
+2. Not in OpenSSL, not in the PR: keys of a provider that sign a digest
+   (GOST, or test/tls-provider.c "xorhmacsig") still fail with #34227
+   ("signing not supported for this key type"). On top of the PR:
+   - PKCS7_SIGNER_INFO_set(): for a key of a provider the signature
+     algorithm is found from the digest and the key type
+     (OBJ_find_sigid_by_algs()), as cms_generic_sign() of CMS does.
+   - PKCS7_add_signature(): the default digest of the key is fetched by its
+     name (EVP_PKEY_get_default_digest_name()) when EVP_get_digestbynid()
+     does not know it ("no default digest").
+   - PKCS7_SIGNER_INFO_sign(): the digest of the signed attributes by its
+     name from the OID, as PKCS7_dataInit() already does, not
+     EVP_get_digestbyobj().
+   Proposed upstream as a follow-up of #34227 (upstream-issues list, issue 2).
+
+3. Not in OpenSSL: PKCS#7 encryption (openssl smime -encrypt) for the keys
+   of a provider. PKCS7_RECIP_INFO_set() handled RSA and the keys of an
+   engine only ("encryption not supported for this key type"). For a key of
+   a provider keyEncryptionAlgorithm is taken from the asymmetric cipher
+   with the parameter "key-enc-algorithm-id", the one that
+   openssl-cms-key_enc_algorithm-4.0.patch (PR #30163) uses for CMS; for
+   GOST it is the OID of the key with its parameters, as the engine writes
+   (RFC 4490 4.2). Decryption already works. Upstream issue: the
+   upstream-issues list, issue 6.
 
 Needs a NID for the digest of a provider: EVP_MD_get_type() of a digest that
 only a provider has is NID_undef in OpenSSL, even if its name is a known
 object. The fallback in set_legacy_nid() of crypto/evp/digest.c comes from
-pkcs12/openssl-pkcs12-provider-pbe-*.patch;
-without it the digest algorithm of the SignerInfo is empty and signing fails.
-
-- PKCS7_SIGNER_INFO_set(): only EC, DSA, RSA and keys of an engine were
-  supported ("signing not supported for this key type"). For a key of a
-  provider the signature algorithm is found from the digest and the key type
-  (OBJ_find_sigid_by_algs()), as cms_generic_sign() of CMS does.
-- PKCS7_add_signature(): the default digest of the key is fetched by its name
-  (EVP_PKEY_get_default_digest_name()) when EVP_get_digestbynid() does not
-  know it ("no default digest").
-- PKCS7_SIGNER_INFO_sign(): the digest of the signed attributes by its name
-  from the OID, as PKCS7_dataInit() already does, not EVP_get_digestbyobj().
+pkcs12/openssl-pkcs12-provider-pbe-*.patch (upstream: the second commit of
+https://github.com/openssl/openssl/pull/29921); without it the digest
+algorithm of the SignerInfo is empty and signing fails.
 
 signatureAlgorithm of the SignerInfo is id-tc26-signwithdigest-* as with CMS
 and the provider; the engine (RFC 4490 3.2) writes the OID of the key. Both
 are verified by both.
 
+When #34227 is merged, only part 2 remains for the OpenSSL versions that
+have it.
+
 diff --git a/openssl/crypto/pkcs7/pk7_doit.c b/openssl/crypto/pkcs7/pk7_doit.c
-index 28d43dfaf..5b4ea2802 100644
+index 28d43dfaf..6fdd7dd38 100644
 --- a/openssl/crypto/pkcs7/pk7_doit.c
 +++ b/openssl/crypto/pkcs7/pk7_doit.c
-@@ -931,11 +931,11 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
-     unsigned char *abuf = NULL;
-     int alen;
+@@ -13,6 +13,7 @@
+ #include <openssl/x509.h>
+ #include <openssl/x509v3.h>
+ #include <openssl/err.h>
++#include <openssl/core_names.h>
+ #include "internal/cryptlib.h"
+ #include "internal/sizes.h"
+ #include "crypto/evp.h"
+@@ -93,47 +94,78 @@ static ASN1_OCTET_STRING *pkcs7_get1_data(PKCS7 *p7)
+     return os;
+ }
+ 
+-static int pkcs7_bio_add_digest(BIO **pbio, X509_ALGOR *alg,
+-    const PKCS7_CTX *ctx)
++/* Create a digest BIO for the digest algorithm identified by alg */
++static BIO *pkcs7_bio_new_digest(const X509_ALGOR *alg, const PKCS7_CTX *ctx)
+ {
+-    BIO *btmp;
++    BIO *btmp = NULL;
+     char name[OSSL_MAX_NAME_SIZE];
+     EVP_MD *md = NULL;
+-
+-    if ((btmp = BIO_new(BIO_f_md())) == NULL) {
+-        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+-        goto err;
+-    }
++    size_t xof_len = 0;
+ 
+     OBJ_obj2txt(name, sizeof(name), alg->algorithm, 0);
+ 
+     md = EVP_MD_fetch(ossl_pkcs7_ctx_get0_libctx(ctx), name,
+         ossl_pkcs7_ctx_get0_propq(ctx));
+-
+     if (md == NULL) {
+         ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
+-        goto err;
++        return NULL;
+     }
+ 
+-    if (BIO_set_md(btmp, md) <= 0) {
++    if ((btmp = BIO_new(BIO_f_md())) == NULL || BIO_set_md(btmp, md) <= 0) {
+         ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+-        EVP_MD_free(md);
+         goto err;
+     }
++
++    /*
++     * RFC 8702 section 3: as CMS message digests, SHAKE128 and SHAKE256
++     * produce 256 and 512 bits of output respectively.
++     */
++    if (EVP_MD_xof(md)) {
++        if (EVP_MD_is_a(md, SN_shake128))
++            xof_len = 32;
++        else if (EVP_MD_is_a(md, SN_shake256))
++            xof_len = 64;
++        if (xof_len > 0) {
++            EVP_MD_CTX *mdctx = NULL;
++            OSSL_PARAM params[2];
++
++            if (BIO_get_md_ctx(btmp, &mdctx) <= 0 || mdctx == NULL) {
++                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
++                goto err;
++            }
++            params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN,
++                &xof_len);
++            params[1] = OSSL_PARAM_construct_end();
++            if (!EVP_MD_CTX_set_params(mdctx, params)) {
++                ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
++                goto err;
++            }
++        }
++    }
++    EVP_MD_free(md);
++    return btmp;
++
++err:
+     EVP_MD_free(md);
+-    if (*pbio == NULL)
++    BIO_free(btmp);
++    return NULL;
++}
++
++static int pkcs7_bio_add_digest(BIO **pbio, X509_ALGOR *alg,
++    const PKCS7_CTX *ctx)
++{
++    BIO *btmp = pkcs7_bio_new_digest(alg, ctx);
++
++    if (btmp == NULL)
++        return 0;
++    if (*pbio == NULL) {
+         *pbio = btmp;
+-    else if (!BIO_push(*pbio, btmp)) {
++    } else if (!BIO_push(*pbio, btmp)) {
+         ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+-        goto err;
++        BIO_free(btmp);
++        return 0;
+     }
+-    btmp = NULL;
+-
+     return 1;
+-
+-err:
+-    BIO_free(btmp);
+-    return 0;
+ }
+ 
+ static int pkcs7_encode_rinfo(PKCS7_RECIP_INFO *ri,
+@@ -434,7 +466,6 @@ BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
+     BIO *out = NULL, *btmp = NULL, *etmp = NULL, *bio = NULL;
+     X509_ALGOR *xa;
+     ASN1_OCTET_STRING *data_body = NULL;
+-    EVP_MD *md = NULL;
+     EVP_CIPHER *cipher = NULL;
+     EVP_CIPHER_CTX *evp_ctx = NULL;
+     X509_ALGOR *enc_alg = NULL;
+@@ -525,26 +556,8 @@ BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
+     if (md_sk != NULL) {
+         for (i = 0; i < sk_X509_ALGOR_num(md_sk); i++) {
+             xa = sk_X509_ALGOR_value(md_sk, i);
+-            if ((btmp = BIO_new(BIO_f_md())) == NULL) {
+-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+-                goto err;
+-            }
+-
+-            OBJ_obj2txt(name, sizeof(name), xa->algorithm, 0);
+-
+-            md = EVP_MD_fetch(libctx, name, propq);
+-
+-            if (md == NULL) {
+-                ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
+-                goto err;
+-            }
+-
+-            if (BIO_set_md(btmp, md) <= 0) {
+-                EVP_MD_free(md);
+-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
++            if ((btmp = pkcs7_bio_new_digest(xa, p7_ctx)) == NULL)
+                 goto err;
+-            }
+-            EVP_MD_free(md);
+             if (out == NULL)
+                 out = btmp;
+             else
+@@ -868,6 +881,13 @@ int PKCS7_dataFinal(PKCS7 *p7, BIO *bio)
+                 unsigned char *abuf = NULL;
+                 unsigned int abuflen = EVP_PKEY_get_size(si->pkey);
+ 
++                if (ossl_pkcs7_signature_nomd(si->pkey)) {
++                    ERR_raise_data(ERR_LIB_PKCS7,
++                        PKCS7_R_OPERATION_NOT_SUPPORTED_ON_THIS_TYPE,
++                        "%s signing requires signed attributes",
++                        EVP_PKEY_get0_type_name(si->pkey));
++                    goto err;
++                }
+                 if (abuflen == 0 || (abuf = OPENSSL_malloc(abuflen)) == NULL)
+                     goto err;
+ 
+@@ -928,23 +948,28 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
+ {
+     EVP_MD_CTX *mctx;
+     EVP_PKEY_CTX *pctx = NULL;
+-    unsigned char *abuf = NULL;
+-    int alen;
++    unsigned char *abuf = NULL, *sig = NULL;
++    int alen, ret = 0;
      size_t siglen;
 -    const EVP_MD *md = NULL;
-     const PKCS7_CTX *ctx = si->ctx;
 +    char name[OSSL_MAX_NAME_SIZE];
++    const char *mdname = NULL;
+     const PKCS7_CTX *ctx = si->ctx;
++    int nomd = ossl_pkcs7_signature_nomd(si->pkey);
  
 -    md = EVP_get_digestbyobj(si->digest_alg->algorithm);
 -    if (md == NULL)
-+    /* the digest by its name: it can be one of a provider */
-+    if (OBJ_obj2txt(name, sizeof(name), si->digest_alg->algorithm, 0) <= 0)
-         return 0;
+-        return 0;
++    if (!nomd) {
++        /* the digest by its name: it can be one of a provider */
++        if (OBJ_obj2txt(name, sizeof(name), si->digest_alg->algorithm, 0) <= 0)
++            return 0;
++        mdname = name;
++    }
  
      mctx = EVP_MD_CTX_new();
-@@ -944,7 +944,7 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
-         goto err;
+     if (mctx == NULL) {
+         ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
+-        goto err;
++        return 0;
      }
  
 -    if (EVP_DigestSignInit_ex(mctx, &pctx, EVP_MD_get0_name(md),
-+    if (EVP_DigestSignInit_ex(mctx, &pctx, name,
++    if (EVP_DigestSignInit_ex(mctx, &pctx, mdname,
              ossl_pkcs7_ctx_get0_libctx(ctx),
              ossl_pkcs7_ctx_get0_propq(ctx), si->pkey,
              NULL)
+@@ -955,28 +980,35 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
+         ASN1_ITEM_rptr(PKCS7_ATTR_SIGN));
+     if (alen < 0 || abuf == NULL)
+         goto err;
+-    if (EVP_DigestSignUpdate(mctx, abuf, alen) <= 0)
+-        goto err;
+-    OPENSSL_free(abuf);
+-    abuf = NULL;
+-    if (EVP_DigestSignFinal(mctx, NULL, &siglen) <= 0)
+-        goto err;
+-    abuf = OPENSSL_malloc(siglen);
+-    if (abuf == NULL)
+-        goto err;
+-    if (EVP_DigestSignFinal(mctx, abuf, &siglen) <= 0)
+-        goto err;
+-
+-    EVP_MD_CTX_free(mctx);
+ 
+-    ASN1_STRING_set0(si->enc_digest, abuf, (int)siglen);
++    if (nomd) {
++        /* The scheme signs the encoded attributes directly, in one shot */
++        if (EVP_DigestSign(mctx, NULL, &siglen, abuf, alen) <= 0)
++            goto err;
++        if ((sig = OPENSSL_malloc(siglen)) == NULL)
++            goto err;
++        if (EVP_DigestSign(mctx, sig, &siglen, abuf, alen) <= 0)
++            goto err;
++    } else {
++        if (EVP_DigestSignUpdate(mctx, abuf, alen) <= 0)
++            goto err;
++        if (EVP_DigestSignFinal(mctx, NULL, &siglen) <= 0)
++            goto err;
++        if ((sig = OPENSSL_malloc(siglen)) == NULL)
++            goto err;
++        if (EVP_DigestSignFinal(mctx, sig, &siglen) <= 0)
++            goto err;
++    }
+ 
+-    return 1;
++    ASN1_STRING_set0(si->enc_digest, sig, (int)siglen);
++    sig = NULL;
++    ret = 1;
+ 
+ err:
+     OPENSSL_free(abuf);
++    OPENSSL_free(sig);
+     EVP_MD_CTX_free(mctx);
+-    return 0;
++    return ret;
+ }
+ 
+ /* This partly overlaps with PKCS7_verify(). It does not support flags. */
+@@ -1068,6 +1100,12 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
+         goto err;
+     }
+ 
++    pkey = X509_get0_pubkey(signer);
++    if (pkey == NULL) {
++        ret = -1;
++        goto err;
++    }
++
+     md_type = OBJ_obj2nid(si->digest_alg->algorithm);
+ 
+     btmp = bio;
+@@ -1119,6 +1157,23 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
+             goto err;
+         }
+ 
++        if (ossl_pkcs7_signature_nomd(pkey)) {
++            /*
++             * The scheme signed the encoded attributes directly.  This also
++             * checks the signature algorithm identifier against the key.
++             */
++            i = ASN1_item_verify_ex(ASN1_ITEM_rptr(PKCS7_ATTR_VERIFY),
++                si->digest_enc_alg, si->enc_digest, sk,
++                NULL, pkey, libctx, propq);
++            if (i <= 0) {
++                ERR_raise(ERR_LIB_PKCS7, PKCS7_R_SIGNATURE_FAILURE);
++                ret = -1;
++                goto err;
++            }
++            ret = 1;
++            goto err;
++        }
++
+         md = EVP_MD_fetch(libctx, OBJ_nid2sn(md_type), propq);
+ 
+         if (md == NULL || !EVP_VerifyInit_ex(mdc_tmp, md, NULL)) {
+@@ -1134,15 +1189,17 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
+         }
+         if (!EVP_VerifyUpdate(mdc_tmp, abuf, alen))
+             goto err;
+-    }
+-
+-    os = si->enc_digest;
+-    pkey = X509_get0_pubkey(signer);
+-    if (pkey == NULL) {
++    } else if (ossl_pkcs7_signature_nomd(pkey)) {
++        ERR_raise_data(ERR_LIB_PKCS7,
++            PKCS7_R_OPERATION_NOT_SUPPORTED_ON_THIS_TYPE,
++            "%s verification requires signed attributes",
++            EVP_PKEY_get0_type_name(pkey));
+         ret = -1;
+         goto err;
+     }
+ 
++    os = si->enc_digest;
++
+     i = EVP_VerifyFinal_ex(mdc_tmp, os->data, os->length, pkey, libctx, propq);
+     if (i <= 0) {
+         ERR_raise(ERR_LIB_PKCS7, PKCS7_R_SIGNATURE_FAILURE);
 diff --git a/openssl/crypto/pkcs7/pk7_lib.c b/openssl/crypto/pkcs7/pk7_lib.c
-index 6cd0c3f02..4cc00841f 100644
+index 6cd0c3f02..934c58d28 100644
 --- a/openssl/crypto/pkcs7/pk7_lib.c
 +++ b/openssl/crypto/pkcs7/pk7_lib.c
-@@ -330,6 +330,35 @@ static int pkcs7_ecdsa_or_dsa_sign_verify_setup(PKCS7_SIGNER_INFO *si,
+@@ -8,10 +8,13 @@
+  */
+ 
+ #include <stdio.h>
++#include <string.h>
+ #include "internal/cryptlib.h"
++#include "internal/sizes.h"
+ #include <openssl/objects.h>
+ #include <openssl/x509.h>
+ #include <openssl/pkcs7.h>
++#include <openssl/core_names.h>
+ #include "crypto/asn1.h"
+ #include "crypto/evp.h"
+ #include "crypto/x509.h" /* for sk_X509_add1_cert() */
+@@ -330,6 +333,36 @@ static int pkcs7_ecdsa_or_dsa_sign_verify_setup(PKCS7_SIGNER_INFO *si,
      return 1;
  }
  
 +/*
-+ * Keys of a provider (no ameth): the signature algorithm is found as for
-+ * EC and DSA, from the digest and the key type, the NID of the key type
-+ * from its name if the provider registered it, as cms_generic_sign() does.
++ * Keys of a provider (no ameth) with a separate digest: the signature
++ * algorithm is found from the digest and the key type, as
++ * cms_generic_sign() of CMS does. The NID of the key type is taken from its
++ * name if the provider registered it.
 + */
 +static int pkcs7_generic_sign_setup(PKCS7_SIGNER_INFO *si)
 +{
@@ -96,7 +417,101 @@ index 6cd0c3f02..4cc00841f 100644
  static int pkcs7_rsa_sign_verify_setup(PKCS7_SIGNER_INFO *si, int verify)
  {
      if (!verify) {
-@@ -389,6 +418,8 @@ int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
+@@ -343,6 +376,84 @@ static int pkcs7_rsa_sign_verify_setup(PKCS7_SIGNER_INFO *si, int verify)
+     return 1;
+ }
+ 
++int ossl_pkcs7_signature_nomd(EVP_PKEY *pkey)
++{
++    char def_md[OSSL_MAX_NAME_SIZE];
++
++    return EVP_PKEY_get_default_digest_name(pkey, def_md, sizeof(def_md)) == 2
++        && strcmp(def_md, "UNDEF") == 0;
++}
++
++/*
++ * Signature schemes without a separate digest (ML-DSA, SLH-DSA, Ed25519, ...)
++ * identify themselves with the key type's own OID and absent parameters,
++ * the same way they do in X.509 certificates and CMS.
++ */
++static int pkcs7_nomd_sign_verify_setup(PKCS7_SIGNER_INFO *si, int verify)
++{
++    if (!verify) {
++        X509_ALGOR *alg = NULL;
++        const char *name = EVP_PKEY_get0_type_name(si->pkey);
++        int snid = name != NULL ? OBJ_txt2nid(name) : NID_undef;
++
++        if (snid == NID_undef) {
++            ERR_raise(ERR_LIB_PKCS7,
++                PKCS7_R_SIGNING_NOT_SUPPORTED_FOR_THIS_KEY_TYPE);
++            return 0;
++        }
++        PKCS7_SIGNER_INFO_get0_algs(si, NULL, NULL, &alg);
++        if (alg == NULL)
++            return 0;
++        return X509_ALGOR_set0(alg, OBJ_nid2obj(snid), V_ASN1_UNDEF, NULL);
++    }
++    return 1;
++}
++
++/*
++ * Message digests for signature schemes without a separate digest, the same
++ * as for CMS in crypto/cms/cms_sd.c. |must| marks a digest the scheme's CMS
++ * profile requires (RFC 8419); otherwise it is only the default and is used
++ * when the caller does not choose one. NID_undef means no supported digest:
++ * Ed448 requires id-shake256-len, which is not supported.
++ */
++static const struct {
++    const char *name;
++    int md_nid;
++    int must;
++} pkcs7_nomd_digests[] = {
++    { "ML-DSA-44", NID_shake256, 0 }, /* RFC 9882 */
++    { "ML-DSA-65", NID_shake256, 0 },
++    { "ML-DSA-87", NID_shake256, 0 },
++    { "ED25519", NID_sha512, 1 }, /* RFC 8419 */
++    { "ED448", NID_undef, 1 },
++    { "SLH-DSA-SHA2-128f", NID_sha256, 0 }, /* RFC 9814 */
++    { "SLH-DSA-SHA2-128s", NID_sha256, 0 },
++    { "SLH-DSA-SHA2-192f", NID_sha512, 0 },
++    { "SLH-DSA-SHA2-192s", NID_sha512, 0 },
++    { "SLH-DSA-SHA2-256f", NID_sha512, 0 },
++    { "SLH-DSA-SHA2-256s", NID_sha512, 0 },
++    { "SLH-DSA-SHAKE-128f", NID_shake128, 0 },
++    { "SLH-DSA-SHAKE-128s", NID_shake128, 0 },
++    { "SLH-DSA-SHAKE-192f", NID_shake256, 0 },
++    { "SLH-DSA-SHAKE-192s", NID_shake256, 0 },
++    { "SLH-DSA-SHAKE-256f", NID_shake256, 0 },
++    { "SLH-DSA-SHAKE-256s", NID_shake256, 0 },
++};
++
++/* Leaves |*md_nid| and |*must| unchanged for a key type not listed */
++static void pkcs7_nomd_digest(EVP_PKEY *pkey, int *md_nid, int *must)
++{
++    size_t i;
++
++    for (i = 0; i < OSSL_NELEM(pkcs7_nomd_digests); i++) {
++        if (EVP_PKEY_is_a(pkey, pkcs7_nomd_digests[i].name)) {
++            *md_nid = pkcs7_nomd_digests[i].md_nid;
++            *must = pkcs7_nomd_digests[i].must;
++            return;
++        }
++    }
++}
++
+ int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
+     const EVP_MD *dgst)
+ {
+@@ -379,6 +490,8 @@ int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
+         return pkcs7_ecdsa_or_dsa_sign_verify_setup(p7i, 0);
+     if (EVP_PKEY_is_a(pkey, "RSA"))
+         return pkcs7_rsa_sign_verify_setup(p7i, 0);
++    if (ossl_pkcs7_signature_nomd(pkey))
++        return pkcs7_nomd_sign_verify_setup(p7i, 0);
+ 
+     if (pkey->ameth != NULL && pkey->ameth->pkey_ctrl != NULL) {
+         ret = pkey->ameth->pkey_ctrl(pkey, ASN1_PKEY_CTRL_PKCS7_SIGN, 0, p7i);
+@@ -389,6 +502,8 @@ int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
              return 0;
          }
      }
@@ -105,30 +520,45 @@ index 6cd0c3f02..4cc00841f 100644
      ERR_raise(ERR_LIB_PKCS7, PKCS7_R_SIGNING_NOT_SUPPORTED_FOR_THIS_KEY_TYPE);
      return 0;
  }
-@@ -397,12 +428,22 @@ PKCS7_SIGNER_INFO *PKCS7_add_signature(PKCS7 *p7, X509 *x509, EVP_PKEY *pkey,
+@@ -397,12 +512,35 @@ PKCS7_SIGNER_INFO *PKCS7_add_signature(PKCS7 *p7, X509 *x509, EVP_PKEY *pkey,
      const EVP_MD *dgst)
  {
      PKCS7_SIGNER_INFO *si = NULL;
+-
+-    if (dgst == NULL) {
 +    EVP_MD *fetched = NULL;
- 
-     if (dgst == NULL) {
++
++    if (ossl_pkcs7_signature_nomd(pkey)) {
++        int def_nid = NID_sha512, must = 0;
++
++        pkcs7_nomd_digest(pkey, &def_nid, &must);
++        if (must || dgst == NULL) {
++            if (def_nid == NID_undef
++                || (dgst = EVP_get_digestbynid(def_nid)) == NULL) {
++                ERR_raise_data(ERR_LIB_PKCS7, PKCS7_R_NO_DEFAULT_DIGEST,
++                    "no usable message digest for %s",
++                    EVP_PKEY_get0_type_name(pkey));
++                goto err;
++            }
++        }
++    } else if (dgst == NULL) {
          int def_nid;
++
          if (EVP_PKEY_get_default_digest_nid(pkey, &def_nid) <= 0)
              goto err;
          dgst = EVP_get_digestbynid(def_nid);
 +        if (dgst == NULL) {
 +            /* a digest of a provider: fetched by the name the key gives */
-+            char name[80];
++            char name[OSSL_MAX_NAME_SIZE];
 +
 +            if (EVP_PKEY_get_default_digest_name(pkey, name, sizeof(name)) > 0)
-+                dgst = fetched =
-+                    EVP_MD_fetch(ossl_pkcs7_ctx_get0_libctx(&p7->ctx), name,
-+                                 ossl_pkcs7_ctx_get0_propq(&p7->ctx));
++                dgst = fetched = EVP_MD_fetch(ossl_pkcs7_ctx_get0_libctx(&p7->ctx),
++                    name, ossl_pkcs7_ctx_get0_propq(&p7->ctx));
 +        }
          if (dgst == NULL) {
              ERR_raise(ERR_LIB_PKCS7, PKCS7_R_NO_DEFAULT_DIGEST);
              goto err;
-@@ -415,8 +456,10 @@ PKCS7_SIGNER_INFO *PKCS7_add_signature(PKCS7 *p7, X509 *x509, EVP_PKEY *pkey,
+@@ -415,8 +553,10 @@ PKCS7_SIGNER_INFO *PKCS7_add_signature(PKCS7 *p7, X509 *x509, EVP_PKEY *pkey,
          goto err;
      if (!PKCS7_add_signer(p7, si))
          goto err;
@@ -139,3 +569,76 @@ index 6cd0c3f02..4cc00841f 100644
      PKCS7_SIGNER_INFO_free(si);
      return NULL;
  }
+@@ -622,6 +762,46 @@ static int pkcs7_rsa_encrypt_decrypt_setup(PKCS7_RECIP_INFO *ri, int decrypt)
+     return 1;
+ }
+ 
++#ifndef OSSL_ASYM_CIPHER_PARAM_KEY_ENC_ALGORITHM_ID
++#define OSSL_ASYM_CIPHER_PARAM_KEY_ENC_ALGORITHM_ID "key-enc-algorithm-id"
++#endif
++
++/*
++ * keyEncryptionAlgorithm for a key of a provider: asked from the asymmetric
++ * cipher with the "key-enc-algorithm-id" parameter, the same one CMS uses
++ * for KeyTransRecipientInfo. Returns 1 if it was set, 0 if the provider
++ * does not give it.
++ */
++static int pkcs7_provider_key_enc_alg(PKCS7_RECIP_INFO *p7i, EVP_PKEY *pkey)
++{
++    EVP_PKEY_CTX *pctx;
++    unsigned char aid[OSSL_MAX_ALGORITHM_ID_SIZE];
++    const unsigned char *pp = aid;
++    OSSL_PARAM params[2];
++    X509_ALGOR *alg = NULL;
++    int ret = 0;
++
++    pctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL);
++    if (pctx == NULL)
++        return 0;
++    ERR_set_mark();
++    params[0] = OSSL_PARAM_construct_octet_string(
++        OSSL_ASYM_CIPHER_PARAM_KEY_ENC_ALGORITHM_ID, aid, sizeof(aid));
++    params[1] = OSSL_PARAM_construct_end();
++    if (EVP_PKEY_encrypt_init(pctx) > 0
++        && EVP_PKEY_CTX_get_params(pctx, params) > 0
++        && OSSL_PARAM_modified(&params[0])
++        && params[0].return_size > 0
++        && d2i_X509_ALGOR(&alg, &pp, (long)params[0].return_size) != NULL) {
++        X509_ALGOR_free(p7i->key_enc_algor);
++        p7i->key_enc_algor = alg;
++        ret = 1;
++    }
++    ERR_pop_to_mark();
++    EVP_PKEY_CTX_free(pctx);
++    return ret;
++}
++
+ int PKCS7_RECIP_INFO_set(PKCS7_RECIP_INFO *p7i, X509 *x509)
+ {
+     int ret;
+@@ -649,6 +829,9 @@ int PKCS7_RECIP_INFO_set(PKCS7_RECIP_INFO *p7i, X509 *x509)
+     }
+ 
+     if (pkey->ameth == NULL || pkey->ameth->pkey_ctrl == NULL) {
++        /* A key of a provider */
++        if (pkcs7_provider_key_enc_alg(p7i, pkey))
++            goto finished;
+         ERR_raise(ERR_LIB_PKCS7,
+             PKCS7_R_ENCRYPTION_NOT_SUPPORTED_FOR_THIS_KEY_TYPE);
+         goto err;
+diff --git a/openssl/crypto/pkcs7/pk7_local.h b/openssl/crypto/pkcs7/pk7_local.h
+index 79f909f3d..4ba6736fa 100644
+--- a/openssl/crypto/pkcs7/pk7_local.h
++++ b/openssl/crypto/pkcs7/pk7_local.h
+@@ -15,3 +15,11 @@ OSSL_LIB_CTX *ossl_pkcs7_ctx_get0_libctx(const PKCS7_CTX *ctx);
+ const char *ossl_pkcs7_ctx_get0_propq(const PKCS7_CTX *ctx);
+ 
+ int ossl_pkcs7_ctx_propagate(const PKCS7 *from, PKCS7 *to);
++
++/**
++ * @brief Tell whether a key uses a signature scheme that signs the data
++ * directly rather than a digest of it, such as ML-DSA, SLH-DSA or Ed25519.
++ * @param pkey the key to inspect
++ * @returns 1 if the scheme has no separate digest, 0 otherwise
++ */
++int ossl_pkcs7_signature_nomd(EVP_PKEY *pkey);

@@ -140,9 +140,8 @@ case "$TEST_TARGET_NAME" in
 			BASE_TESTS="$BASE_TESTS cms cms2 ocsp ssl"
 		fi
 		# CMS encryption and the interoperability of smime and cms need
-		# the CMS and PKCS#7 patches of 4.0. smimeenc, smimeenc_io and the
-		# smime part of cmsenc_io are expected to fail: PKCS#7 of OpenSSL
-		# can not encrypt for the keys of a provider
+		# the CMS and PKCS#7 patches of 4.0 (PKCS#7 encryption for the keys
+		# of a provider is in openssl-pkcs7-provider-sign-4.0.patch)
 		if flag_on "$CMS_PATCHED_OPENSSL" && flag_on "$PKCS7_PATCHED_OPENSSL"; then
 			BASE_TESTS="$BASE_TESTS cmsenc cmstc262019 smime_io cms_io smimeenc smimeenc_io cmsenc_io"
 		fi
