@@ -404,6 +404,8 @@ int internal_pkey_ec_cp_verify(EC_KEY *ec, const unsigned char *sig,
                                size_t tbs_len);
 int internal_param_str_to_nid_256(const char *value, int *param_nid_ptr);
 int internal_param_str_to_nid_512(const char *value, int *param_nid_ptr);
+/* The shared point of ECDH: X and Y, 64 bytes each at most */
+# define GOST_MAX_ECDH_LEN 128
 int internal_compute_ecdh(unsigned char *out, size_t *out_len,
                           const unsigned char *ukm, const size_t ukm_size,
                           const EC_POINT *pub_key, const EC_KEY *priv_key);

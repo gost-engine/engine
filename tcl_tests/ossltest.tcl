@@ -542,6 +542,17 @@ proc hash_with_sign_long_name {alg} {
     }
 }
 
+# The end of the SignerInfo (smime, cms): sMIMECapabilities and signatureAlgorithm. The
+# engine lists the GOST digests and GOST 28147-89 and writes the OID of the
+# key (RFC 4490 3.2); the provider has the capabilities of OpenSSL (no GOST
+# among them) and writes the signature OID.
+proc signer_info_oids {alg} {
+	if {[test_target_name] eq "openprov"} {
+		return [list [hash_with_sign_long_name $alg]]
+	}
+	return [list "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]]
+}
+
 proc smime_hash_with_sign_long_name {alg} {
     switch -glob $alg {
         hash_with_sign01_cp {return "GOST R 34.11-94 with GOST R 34.10-2001"}

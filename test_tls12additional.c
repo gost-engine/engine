@@ -242,6 +242,16 @@ int main(void)
         0xE9, 0x37, 0x51, 0x20, 0x6B, 0x35, 0x84, 0xC8,
         0xF4, 0x3F, 0x9E, 0x6D, 0xC5, 0x15, 0x31, 0xF9
     };
+    /*
+     * RFC 7836 B.9, KDF_GOSTR3411_2012_256: KDF_TREE with R = 1 and L = 256
+     * is the same HMAC
+     */
+    const unsigned char kdf256_etalon[] = {
+        0xA1, 0xAA, 0x5F, 0x7D, 0xE4, 0x02, 0xD7, 0xB3,
+        0xD3, 0x23, 0xF2, 0x99, 0x1C, 0x8D, 0x45, 0x34,
+        0x01, 0x31, 0x37, 0x01, 0x0A, 0x83, 0x75, 0x4F,
+        0xD0, 0xAF, 0x6D, 0x7C, 0xD4, 0x92, 0x2E, 0xD9
+    };
 
     const unsigned char tlstree_gh_etalon[] = {
         0x50, 0x76, 0x42, 0xd9, 0x58, 0xc5, 0x20, 0xc6,
@@ -328,6 +338,13 @@ int main(void)
     ret = gost_kdftree2012_256(kdf_result, 64, kdftree_key, 32, kdf_label, 4,
                               kdf_seed, 8, 1);
     err = expect_eq("KDF TREE", ret, kdf_result, kdf_etalon, 64);
+    if (err)
+        goto cleanup;
+
+    ret = gost_kdftree2012_256(kdf_result, 32, kdftree_key, 32, kdf_label, 4,
+                              kdf_seed, 8, 1);
+    err = expect_eq("KDF_GOSTR3411_2012_256 (RFC 7836 B.9)", ret, kdf_result,
+                    kdf256_etalon, 32);
     if (err)
         goto cleanup;
 

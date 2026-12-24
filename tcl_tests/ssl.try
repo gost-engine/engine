@@ -38,6 +38,7 @@ if {[info exists env(ALG_LIST)]} {
 	switch -exact [test_target_name] {
 		"ccore" {set alg_list {rsa:1024 gost2001:XA gost2012_256:XA gost2012_512:A}}
 		"open" {set alg_list {rsa:1024 gost2001:XA gost2012_256:XA gost2012_512:A}}
+		"openprov" {set alg_list {rsa:1024 gost2001:XA gost2012_256:XA gost2012_512:A}}
 	}
 }
 

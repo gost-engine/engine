@@ -9,6 +9,21 @@ switch -exact [test_target_name] {
 }
 
 start_tests "тесты на команду pkcs8" 
+
+# Before, the OIDs of the cipher were not checked: "regexp A $res && regexp B"
+# is one call of regexp, with "&&", "regexp" and B as names of variables.
+#
+# The provider encrypts keys with the ciphers of GOST when OpenSSL has
+# patches/pkcs12 (applied where TLS is patched); the PRF is given with
+# -v2prf, as the provider does not read GOST_PBE_HMAC
+set can_encrypt [expr {!$is_provider || ([info exists ::env(TLS13_PATCHED_OPENSSL)] && $::env(TLS13_PATCHED_OPENSSL) == 1)}]
+proc pbe_prf {prf} {
+	global is_provider
+	if {$is_provider} {
+		return [list -v2prf $prf]
+	}
+	return {}
+}
 set key "-----BEGIN PRIVATE KEY-----
 MEUCAQAwHAYGKoUDAgITMBIGByqFAwICIwEGByqFAwICHgEEIgIgSZ82qYpu6RQj
 UeoKl5svrvYuMriHeAQvuSIvjAg5fnk=
@@ -31,27 +46,29 @@ test "Конвертируем в DER и проверяем, что ключ т�
 
 
 save_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
-test -skip {$is_provider} "Зашифровываем незашифрованный ключ gost2001, параметры CryptoPro-A" {
+test -skip {!$can_encrypt} "Зашифровываем незашифрованный ключ gost2001, параметры CryptoPro-A" {
 	makeFile pkcs8-1A.key $key
 	set env(CRYPT_PARAMS) "id-Gost28147-89-CryptoPro-A-ParamSet"
 	set env(GOST_PBE_HMAC) "md_gost94"
-	openssl [list pkcs8 -v2 gost89 -passout pass:qwertyu -in pkcs8-1A.key -topk8 -out encA.key << $key]
+	openssl [list pkcs8 -v2 gost89 {*}[pbe_prf id-HMACGostR3411-94] -passout pass:qwertyu -in pkcs8-1A.key -topk8 -out encA.key << $key]
 	file exists encA.key
 } 0 1
 restore_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
 	
-test -skip {$is_provider || ![file exists encA.key]} "Проверяем OID-ы PBE" {
+test -skip {!$can_encrypt || ![file exists encA.key]} "Проверяем OID-ы PBE" {
 	set res [extract_oids encA.key]
-	regexp "HMAC GOST 34\.11-94" $res && regexp "GOST .*89"
+	expr {[regexp {HMAC GOST 34\.11-94} $res] && [regexp {GOST .*89} $res]}
 } 0 1
 
-test -skip {$is_provider} "Расшифровываем зашифрованный ключ gost2001" {
+test -skip {!$can_encrypt || ![file exists encA.key]} "Расшифровываем зашифрованный ключ gost2001" {
 	set unencrypted [openssl [list pkcs8 -passin pass:qwertyu -topk8 -nocrypt -in encA.key]]
 	openssl [list pkey -text -noout << $unencrypted]
 	
 } 0 $etalon
 
 save_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
+# CryptoPro-B: the S-box comes from CRYPT_PARAMS of the engine; pkcs8 can not
+# give it to a cipher of the provider
 test -skip {$is_provider} "Зашифровываем незашифрованный ключ gost2001, параметры CryptoPro-B" {
 	makeFile pkcs8-1B.key $key
 	set env(CRYPT_PARAMS) "id-Gost28147-89-CryptoPro-B-ParamSet"
@@ -63,7 +80,7 @@ restore_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
 	
 test -skip {$is_provider || ![file exists encB.key]} "Проверяем OID-ы PBE" {
 	set res [extract_oids encB.key]
-	regexp "HMAC GOST 34\.11-94" $res && regexp "GOST .*89"
+	expr {[regexp {HMAC GOST 34\.11-94} $res] && [regexp {GOST .*89} $res]}
 } 0 1
 
 
@@ -74,7 +91,7 @@ test -skip {$is_provider} "Расшифровываем зашифрованны
 } 0 $etalon
 
 
-test -skip {$is_provider} "Расшифровываем ключ, созданный mkkey" {
+test "Расшифровываем ключ, созданный mkkey" {
 	makeFile pkcs8-2.key "-----BEGIN ENCRYPTED PRIVATE KEY-----
 MIGvMFUGCSqGSIb3DQEFDTBIMCcGCSqGSIb3DQEFDDAaBAjIvbrnGmGbTAIC
 CAAwCgYGKoUDAgIKBQAwHQYGKoUDAgIVMBMECOtWtCMQo3dzBgcqhQMCAh8B
@@ -86,7 +103,7 @@ bxdi6rTNsYqxWm26qUHz6Op5SvCm0y+f8zE9cACQ5KQnFvNlojHvzmjO+Q==
 	openssl [list pkey -text -noout << $unencrypted]
 } 0 $etalon
 
-test -skip {$is_provider} "Расшифровываем ключ, созданный mkkey, русский пароль" {
+test "Расшифровываем ключ, созданный mkkey, русский пароль" {
 	set env(PASS) [encoding convertfrom [encoding convertto utf-8 [rus "йцукенг"]]]
 	makeFile pkcs8-3.key "-----BEGIN ENCRYPTED PRIVATE KEY-----
 MIGvMFUGCSqGSIb3DQEFDTBIMCcGCSqGSIb3DQEFDDAaBAgSfbLQ+fNe0AIC
@@ -120,21 +137,21 @@ test "Конвертируем в DER и проверяем, что ключ т�
 } 0 $etalon
 
 save_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
-test -skip {$is_provider} "Зашифровываем незашифрованный ключ gost2012_256, параметры TK26 (умолчательные)" {
+test -skip {!$can_encrypt} "Зашифровываем незашифрованный ключ gost2012_256, параметры TK26 (умолчательные)" {
 	makeFile pkcs8-256.key $key256
 	catch {unset env(CRYPT_PARAMS)}
 	catch {unset env(GOST_PBE_HMAC)}
-	openssl [list pkcs8 -v2 gost89 -passout pass:qwertyu -in pkcs8-256.key -topk8 -out enc256.key << $key]
+	openssl [list pkcs8 -v2 gost89 {*}[pbe_prf id-tc26-hmac-gost-3411-2012-256] -passout pass:qwertyu -in pkcs8-256.key -topk8 -out enc256.key << $key]
 	file exists enc256.key
 } 0 1
 restore_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
 	
-test -skip {$is_provider || ![file exists enc256.key]} "Проверяем OID-ы PBE" {
+test -skip {!$can_encrypt || ![file exists enc256.key]} "Проверяем OID-ы PBE" {
 	set res [extract_oids enc256.key]
-	regexp "HMAC GOST 34\.11-2012" $res && regexp "GOST .*89"
+	expr {[regexp {HMAC GOST 34\.11-2012} $res] && [regexp {GOST .*89} $res]}
 } 0 1
 
-test -skip {$is_provider} "Расшифровываем зашифрованный ключ gost2012_256" {
+test -skip {!$can_encrypt || ![file exists enc256.key]} "Расшифровываем зашифрованный ключ gost2012_256" {
 	set unencrypted [openssl [list pkcs8 -passin pass:qwertyu -topk8 -nocrypt -in enc256.key]]
 	openssl [list pkey -text -noout << $unencrypted]
 	
@@ -162,21 +179,21 @@ test "Конвертируем в DER и проверяем, что ключ т�
 	openssl [list pkey -inform DER -text -noout -in pkcs8-512.der]
 } 0 $etalon
 
-test -skip {$is_provider} "Зашифровываем незашифрованный ключ gost2012_512, параметры TK26 (умолчательные)" {
+test -skip {!$can_encrypt} "Зашифровываем незашифрованный ключ gost2012_512, параметры TK26 (умолчательные)" {
 	makeFile pkcs8-512.key $key512
 	catch {unset env(CRYPT_PARAMS)}
 	set env(GOST_PBE_HMAC) "md_gost12_512"
-	openssl [list pkcs8 -v2 gost89 -passout pass:qwertyu -in pkcs8-512.key -topk8 -out enc512.key << $key]
+	openssl [list pkcs8 -v2 gost89 {*}[pbe_prf id-tc26-hmac-gost-3411-2012-512] -passout pass:qwertyu -in pkcs8-512.key -topk8 -out enc512.key << $key]
 	file exists enc512.key
 } 0 1
 restore_env2 {CRYPT_PARAMS GOST_PBE_HMAC}
 	
-test -skip {$is_provider || ![file exists enc512.key]} "Проверяем OID-ы PBE" {
+test -skip {!$can_encrypt || ![file exists enc512.key]} "Проверяем OID-ы PBE" {
 	set res [extract_oids enc512.key]
-	regexp "HMAC GOST 34\.11-2012" $res && regexp "GOST .*89"
+	expr {[regexp {HMAC GOST 34\.11-2012} $res] && [regexp {GOST .*89} $res]}
 } 0 1
 
-test -skip {$is_provider} "Расшифровываем зашифрованный ключ gost2012 512 bit" {
+test -skip {!$can_encrypt || ![file exists enc512.key]} "Расшифровываем зашифрованный ключ gost2012 512 bit" {
 	set unencrypted [openssl [list pkcs8 -passin pass:qwertyu -topk8 -nocrypt -in enc512.key]]
 	openssl [list pkey -text -noout << $unencrypted]
 	

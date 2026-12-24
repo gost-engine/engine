@@ -198,6 +198,40 @@ int gost_keg(OSSL_LIB_CTX *libctx, const unsigned char *ukm_source, int pkey_nid
  * Backend for EVP_PKEY_derive()
  * It have KEG mode (default) and VKO mode (enable by EVP_PKEY_CTRL_SET_VKO).
  */
+/* The X coordinate of the shared point: key == NULL gives its length */
+static int gost_ec_derive_ecdhe(EVP_PKEY *my_key, EVP_PKEY *peer_key,
+                                unsigned char *key, size_t *keylen)
+{
+    const EC_KEY *priv = EVP_PKEY_get0(my_key);
+    const unsigned char ukm[] = { 1 };
+    unsigned char ecdh[GOST_MAX_ECDH_LEN];
+    size_t ecdh_len = sizeof(ecdh);
+    int ret = 0;
+
+    if (priv == NULL
+        || !internal_compute_ecdh(NULL, &ecdh_len, ukm, sizeof(ukm), NULL,
+                                  priv)
+        || ecdh_len > sizeof(ecdh))
+        return 0;
+    if (key == NULL) {
+        *keylen = ecdh_len / 2;
+        return 1;
+    }
+    if (*keylen < ecdh_len / 2) {
+        GOSTerr(GOST_F_PKEY_GOST_EC_DERIVE, GOST_R_INVALID_BUFFER_SIZE);
+        return 0;
+    }
+    if (internal_compute_ecdh(ecdh, &ecdh_len, ukm, sizeof(ukm),
+                              EC_KEY_get0_public_key(EVP_PKEY_get0(peer_key)),
+                              priv)) {
+        memcpy(key, ecdh, ecdh_len / 2);
+        *keylen = ecdh_len / 2;
+        ret = 1;
+    }
+    OPENSSL_cleanse(ecdh, sizeof(ecdh));
+    return ret;
+}
+
 int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
 {
     /*
@@ -210,7 +244,7 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
     struct gost_pmeth_data *data = EVP_PKEY_CTX_get_data(ctx);
     int dgst_nid = NID_undef;
 
-    if (!data || data->shared_ukm_size == 0) {
+    if (!data) {
         GOSTerr(GOST_F_PKEY_GOST_EC_DERIVE, GOST_R_UKM_NOT_SET);
         return 0;
     }
@@ -220,6 +254,13 @@ int pkey_gost_ec_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen)
         GOSTerr(GOST_F_PKEY_GOST_EC_DERIVE, GOST_R_NO_PEER_KEY);
         return 0;
     }
+
+    /*
+     * Without a UKM: ECDHE of TLS 1.3 (RFC 9367 3.2), the X coordinate of
+     * the shared point, as the provider derives it
+     */
+    if (data->shared_ukm_size == 0 && data->vko_dgst_nid == NID_undef)
+        return gost_ec_derive_ecdhe(my_key, peer_key, key, keylen);
 
     /* VKO */
     if (data->vko_dgst_nid) {

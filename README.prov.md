@@ -149,7 +149,10 @@ RFC 4490 (id-GostR3410-2001-CryptoPro-ESDH with the key wraps of RFC 4357). Buil
 PKCS#7 signatures and time stamps (`openssl smime`, `openssl ts`, RFC 3161) need
 OpenSSL 4.0 with the patches of the CI: `patches/openssl-pkcs7-provider-sign-4.0.patch`
 and `patches/openssl-ts-provider-digests-4.0.patch`. They are not in OpenSSL, 4.1
-neither. With OpenSSL 3.x use the engine for them. Build
+neither. The first one is a backport of https://github.com/openssl/openssl/pull/34227
+(PKCS#7 with ML-DSA, SLH-DSA and Ed25519, not merged yet) and on top of it the
+keys of a provider that sign a digest, and PKCS#7 encryption (`openssl smime
+-encrypt`, key transport of RFC 4490) for the keys of a provider. With OpenSSL 3.x use the engine for them. Build
 with `-DPKCS7_PATCHED_OPENSSL=1` to run `test/09-pkcs7-ts.t` and the Tcl tests
 `smime`, `smime2` and `ts` with the provider.
 In the SignerInfo the provider writes the signature OID

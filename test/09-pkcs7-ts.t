@@ -1,7 +1,8 @@
 #!/usr/bin/perl
 #
-# Signatures of PKCS#7 (openssl smime), CMS with the default digest of the
-# key, and time stamps of RFC 3161 (openssl ts) with GOST keys and digests.
+# Signatures and encryption of PKCS#7 (openssl smime), CMS with the default
+# digest of the key, and time stamps of RFC 3161 (openssl ts) with GOST keys
+# and digests.
 # With the provider OpenSSL needs the patches openssl-pkcs7-provider-sign and
 # openssl-ts-provider-digests (CI: 4.0 only, 3.x is tested with the engine).
 #
@@ -25,11 +26,11 @@ END { unlink glob("$tmp.*") if defined $tmp }
 my $text = "The text of the message\n" x 10;
 write_file("$tmp.txt", $text);
 
-# [ algorithm, parameter set, its digest, OID of the digest ]
+# [ algorithm, parameter set, its digest, OID of the digest, OID of the key ]
 my @keys = (
-    [ 'gost2001', 'A', 'md_gost94', '1.2.643.2.2.9' ],
-    [ 'gost2012_256', 'TCA', 'md_gost12_256', '1.2.643.7.1.1.2.2' ],
-    [ 'gost2012_512', 'A', 'md_gost12_512', '1.2.643.7.1.1.2.3' ],
+    [ 'gost2001', 'A', 'md_gost94', '1.2.643.2.2.9', '1.2.643.2.2.19' ],
+    [ 'gost2012_256', 'TCA', 'md_gost12_256', '1.2.643.7.1.1.2.2', '1.2.643.7.1.1.1.1' ],
+    [ 'gost2012_512', 'A', 'md_gost12_512', '1.2.643.7.1.1.2.3', '1.2.643.7.1.1.1.2' ],
 );
 
 foreach my $key (@keys) {
@@ -47,6 +48,13 @@ sub write_file {
     open my $f, ">:raw", $name or die "$name: $!";
     print $f $data;
     close $f;
+}
+
+sub read_file {
+    my ($name) = @_;
+    open my $f, "<:raw", $name or return '';
+    local $/;
+    return <$f> // '';
 }
 
 # Runs openssl with |args|, true on success; the output is in $tmp.log
@@ -91,6 +99,30 @@ subtest 'PKCS#7 signatures (smime)' => sub {
         substr($p7, index($p7, "The text"), 1) ^= "\1";
         write_file("$tmp.p7", $p7);
         ok(!run("$verify -inform DER -in $tmp.p7"), "$alg: changed text");
+    }
+};
+
+# Key transport of GOST 28147-89 (RFC 4490 4.2) in PKCS#7 EnvelopedData:
+# keyEncryptionAlgorithm is the OID of the key with its parameters, written
+# by the ameth of the engine or, with the provider, from the
+# "key-enc-algorithm-id" parameter (patch openssl-pkcs7-provider-sign).
+subtest 'PKCS#7 encryption (smime -encrypt)' => sub {
+    plan(@keys * 4);
+    foreach my $key (@keys) {
+        my ($alg, undef, undef, undef, $key_oid) = @$key;
+
+        ok(run("smime -encrypt -binary -gost89 -in $tmp.txt -out $tmp.enc $tmp.$alg.crt"),
+            "$alg: encrypt") or diag(output());
+        run("smime -pk7out -in $tmp.enc -out $tmp.p7");
+        my $print = `$openssl_bin pkcs7 -print -in $tmp.p7 2>$null`;
+        my ($oid) = $print =~ /key_enc_algor:\s*algorithm:[^\n]*\(([\d.]+)\)/s;
+        is($oid // '', $key_oid, "$alg: keyEncryptionAlgorithm is the OID of the key");
+        ok(run("smime -decrypt -binary -in $tmp.enc -recip $tmp.$alg.crt"
+            . " -inkey $tmp.$alg.key -out $tmp.dec") && read_file("$tmp.dec") eq $text,
+            "$alg: decrypt") or diag(output());
+        ok(run("smime -decrypt -binary -in $tmp.enc -inkey $tmp.$alg.key -out $tmp.dec")
+            && read_file("$tmp.dec") eq $text, "$alg: decrypt without the certificate")
+            or diag(output());
     }
 };
 

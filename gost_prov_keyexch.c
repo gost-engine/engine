@@ -8,7 +8,6 @@
 #include "gost_lcl.h"
 #include "e_gost_err.h"
 
-#define GOST_MAX_ECDH_LEN 128
 
 /* UKM of VKO in the cipher suites of RFC 4357 and of KEG in RFC 9189 */
 #define VKO_UKM_SIZE 8
