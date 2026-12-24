@@ -135,9 +135,13 @@ case "$TEST_TARGET_NAME" in
 		# PKCS#12 with the ciphers of the provider needs patches/pkcs12,
 		# applied where TLS is patched
 		if flag_on "$TLS13_PATCHED_OPENSSL"; then
-			BASE_TESTS="$BASE_TESTS pkcs12"
-			# work with patched 3.5 and 4.0 as checked by hand
-			BASE_TESTS="$BASE_TESTS cms cms2 ocsp ssl"
+			BASE_TESTS="$BASE_TESTS pkcs12 ocsp ssl"
+		fi
+		# CMS signatures with the default digest of the key need the CMS
+		# patches of 4.0: CMS_add1_signer() of 3.5 finds the default digest
+		# with EVP_get_digestbynid() only ("no default digest")
+		if flag_on "$CMS_PATCHED_OPENSSL"; then
+			BASE_TESTS="$BASE_TESTS cms cms2"
 		fi
 		# CMS encryption and the interoperability of smime and cms need
 		# the CMS and PKCS#7 patches of 4.0 (PKCS#7 encryption for the keys
