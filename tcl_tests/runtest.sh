@@ -136,6 +136,15 @@ case "$TEST_TARGET_NAME" in
 		# applied where TLS is patched
 		if flag_on "$TLS13_PATCHED_OPENSSL"; then
 			BASE_TESTS="$BASE_TESTS pkcs12"
+			# work with patched 3.5 and 4.0 as checked by hand
+			BASE_TESTS="$BASE_TESTS cms cms2 ocsp ssl"
+		fi
+		# CMS encryption and the interoperability of smime and cms need
+		# the CMS and PKCS#7 patches of 4.0. smimeenc, smimeenc_io and the
+		# smime part of cmsenc_io are expected to fail: PKCS#7 of OpenSSL
+		# can not encrypt for the keys of a provider
+		if flag_on "$CMS_PATCHED_OPENSSL" && flag_on "$PKCS7_PATCHED_OPENSSL"; then
+			BASE_TESTS="$BASE_TESTS cmsenc cmstc262019 smime_io cms_io smimeenc smimeenc_io cmsenc_io"
 		fi
 		;;
 	*)

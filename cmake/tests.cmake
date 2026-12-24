@@ -280,6 +280,11 @@ if(NOT SKIP_PERL_TESTS)
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
     find_program(HAVE_PROVE NAMES prove)
     if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
+      # gostsum and gost12sum with the examples of the standards (etalon/)
+      add_test(NAME test_sum_tools
+          COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/sumtools.pl
+                  $<TARGET_FILE:gostsum> $<TARGET_FILE:gost12sum>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/etalon)
       # The scripts use the same names of temporary files for the engine and for
       # the provider. They have different directories, to run at the same time.
       if (GOST_BUILD_ENGINE)
@@ -304,6 +309,7 @@ endif()
 add_custom_target(tcl_tests_provider
     COMMAND TLS13_PATCHED_OPENSSL=${TLS13_PATCHED_OPENSSL}
             PKCS7_PATCHED_OPENSSL=${PKCS7_PATCHED_OPENSSL}
+            CMS_PATCHED_OPENSSL=${CMS_PATCHED_OPENSSL}
             OPENSSL_LIBCRYPTO=${OPENSSL_CRYPTO_LIBRARY}
             OPENSSL_APP=${OPENSSL_PROGRAM}
             TESTSRC=${CMAKE_SOURCE_DIR}/tcl_tests

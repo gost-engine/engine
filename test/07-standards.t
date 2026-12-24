@@ -338,11 +338,28 @@ subtest 'HMAC and PRF' => sub {
 
 # The KDFs of RFC 7836 4.4 and 4.5 as KDFs of the provider (openssl kdf)
 subtest 'KDF' => sub {
-    skip_all("the engine has no KDFs") if $target ne 'provider';
-    plan(6);
     my $key = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
     my $label = '26bdb878';
     my $seed = 'af21434145656378';
+    my $b9 = 'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9';
+    my $b10 = '22b6837845c6bef65ea71672b2658310' . '86d3c76aebe6dae91cad51d83f79d16b' .
+              '074c9330599d7f8d712fca54392f4ddd' . 'e93751206b3584c8f43f9e6dc51531f9';
+
+    # The engine has no KDFs: the examples from their definition, made of
+    # HMAC_GOSTR3411_2012_256 (RFC 7836 4.4, 4.5)
+    if ($target eq 'engine') {
+        plan(2);
+        my $hmac = sub {
+            my ($i, $l) = @_;
+            write_file("$tmp.dat", pack("H*", $i . $label . '00' . $seed . $l));
+            return unpack("H*", run(hmac_cmd('md_gost12_256', $key)));
+        };
+        is($hmac->('01', '0100'), $b9, "RFC 7836 B.9: KDF_GOSTR3411_2012_256 of HMAC");
+        is($hmac->('01', '0200') . $hmac->('02', '0200'), $b10,
+           "RFC 7836 B.10: KDF_TREE_GOSTR3411_2012_256 of HMAC, R = 1, L = 512");
+        return;
+    }
+    plan(6);
     my $kdf = sub {
         my ($alg, $len, @opts) = @_;
         my $out = run("$openssl_bin kdf -binary -keylen $len -kdfopt hexkey:$key"
@@ -351,12 +368,9 @@ subtest 'KDF' => sub {
         return unpack("H*", $out);
     };
 
-    is($kdf->('KDF_GOSTR3411_2012_256', 32),
-       'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9',
+    is($kdf->('KDF_GOSTR3411_2012_256', 32), $b9,
        "RFC 7836 B.9: KDF_GOSTR3411_2012_256");
-    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 64),
-       '22b6837845c6bef65ea71672b2658310' . '86d3c76aebe6dae91cad51d83f79d16b' .
-       '074c9330599d7f8d712fca54392f4ddd' . 'e93751206b3584c8f43f9e6dc51531f9',
+    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 64), $b10,
        "RFC 7836 B.10: KDF_TREE_GOSTR3411_2012_256, R = 1, L = 512");
     is($kdf->('KDF_TREE_GOSTR3411_2012_256', 32),
        $kdf->('KDF_GOSTR3411_2012_256', 32), "KDF_TREE with R = 1, L = 256 is KDF_GOSTR3411_2012_256");
@@ -1316,13 +1330,10 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
 
         foreach my $side (@{$test->{ecdhe}}) {
             my ($who, $prv, $pub) = @$side;
-            SKIP: {
-                skip "Engine derives with VKO and KEG only", 1 if $target eq 'engine';
-                write_file("$tmp.prv", $prv);
-                write_file("$tmp.pub", $pub);
-                is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub",
-                    $value{ECDHE}, "$name: ECDHE, $who");
-            }
+            write_file("$tmp.prv", $prv);
+            write_file("$tmp.pub", $pub);
+            is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub",
+                $value{ECDHE}, "$name: ECDHE, $who");
         }
 
         # HASH() stands for the message_hash of RFC 8446 4.4.1

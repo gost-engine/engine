@@ -1,5 +1,5 @@
 /*
- * Test derive operations: VKO, KEG and, with the provider, ECDHE
+ * Test derive operations: VKO, KEG and ECDHE
  *
  * Copyright (C) 2020 Vitaly Chikunov <vt@altlinux.org>. All Rights Reserved.
  *
@@ -224,7 +224,6 @@ static const ALG alg_256_CPA = {
 /* Examples of both parties */
 static const struct {
     const char *descr;          /* Source of test vector. */
-    int provider_only;          /* The engine has no ECDHE */
     const ALG *alg;
     const char *a_priv, *a_pub, *b_priv, *b_pub; /* Little-endian */
     const void *ukm;
@@ -233,14 +232,14 @@ static const struct {
     size_t len;
     const char *secret;
 } examples[] = {
-    { "VKO_GOSTR3410_2012_256 from R 50.1.113-2016 A.9 (p.18)", 0, &alg_512_A,
+    { "VKO_GOSTR3410_2012_256 from R 50.1.113-2016 A.9 (p.18)", &alg_512_A,
       party_a_priv, party_a_pub,
       party_b_priv, party_b_pub,
       ukm, 8, 256, 32,
       "\xc9\xa9\xa7\x73\x20\xe2\xcc\x55\x9e\xd7\x2d\xce\x6f\x47\xe2\x19"
       "\x2c\xce\xa9\x5f\xa6\x48\x67\x05\x82\xc0\x54\xc0\xef\x36\xc2\x21"
     },
-    { "VKO_GOSTR3410_2012_512 from R 50.1.113-2016 A.10 (p.19)", 0, &alg_512_A,
+    { "VKO_GOSTR3410_2012_512 from R 50.1.113-2016 A.10 (p.19)", &alg_512_A,
       party_a_priv, party_a_pub,
       party_b_priv, party_b_pub,
       ukm, 8, 512, 64,
@@ -250,7 +249,7 @@ static const struct {
       "\xf8\x8f\x98\x2d\xd6\x3f\xc3\x5a\x8e\xc0\xdd\x5e\x24\x2d\x3b\xdf"
     },
     /* KEG_256 is VKO_GOSTR3410_2012_256 and KDF_TREE */
-    { "KEG_256 from RFC 9189 A.1.3.1", 0, &alg_256_CPA,
+    { "KEG_256 from RFC 9189 A.1.3.1", &alg_256_CPA,
       magma_client_priv, magma_client_pub,
       magma_server_priv, magma_server_pub,
       keg_ukm, sizeof(keg_ukm), -1, 64,
@@ -259,7 +258,7 @@ static const struct {
       "\x84\x9e\xb6\x34\x0b\xff\xae\x69\x28\xa3\xc3\xe4\xff\x92\xec\xcb"
       "\x1e\x8f\x0c\xf7\xa1\x88\x36\x8e\x6b\x74\x8e\x52\xea\x37\x8b\x0c"
     },
-    { "KEG_512 from RFC 9189 A.1.3.2", 0, &alg_512_C,
+    { "KEG_512 from RFC 9189 A.1.3.2", &alg_512_C,
       kuznyechik_client_priv, kuznyechik_client_pub,
       kuznyechik_server_priv, kuznyechik_server_pub,
       keg_ukm, sizeof(keg_ukm), -1, 64,
@@ -272,21 +271,21 @@ static const struct {
      * The secret was calculated apart from this code, as
      * H_256((m/q * UKM * x mod q) * (y * P)) of RFC 7836 4.3.1
      */
-    { "VKO_GOSTR3410_2012_256, 256-bit keys", 0, &alg_256_A,
+    { "VKO_GOSTR3410_2012_256, 256-bit keys", &alg_256_A,
       own_client_priv, own_client_pub,
       own_server_priv, own_server_pub,
       ukm, 8, 256, 32,
       "\xef\x59\x38\xa6\x25\xa7\x85\xb1\x9f\xda\x48\x1e\x94\x1d\x75\x29"
       "\x1b\x3c\x57\x58\x01\x0c\x3b\x25\xee\x8e\x95\xff\x94\xbb\xf3\x8d"
     },
-    { "ECDHE, 256-bit keys", 1, &alg_256_A,
+    { "ECDHE, 256-bit keys", &alg_256_A,
       own_client_priv, own_client_pub,
       own_server_priv, own_server_pub,
       NULL, 0, -1, 32,
       "\xd5\x56\xb0\xbc\x8f\x86\xe1\x46\x6c\xf1\x30\xd9\xe7\xdb\x80\x69"
       "\x73\xc1\x8e\xe0\x73\x8c\x33\xc6\x73\xe0\x16\x17\x70\xe3\x6b\x80"
     },
-    { "ECDHE from RFC 9367 A.1", 1, &alg_512_C,
+    { "ECDHE from RFC 9367 A.1", &alg_512_C,
       tls13_512_client_priv, tls13_512_client_pub,
       tls13_512_server_priv, tls13_512_server_pub,
       NULL, 0, -1, 64,
@@ -295,7 +294,7 @@ static const struct {
       "\xdd\x03\x40\x5a\x1b\x79\x76\xb6\x23\xdc\xaa\x69\xb0\x11\xae\x10"
       "\x6e\x7e\x41\x74\x38\x5f\x86\x26\xe1\x21\xb5\x99\x43\x63\xc9\x9f"
     },
-    { "ECDHE from RFC 9367 A.2", 1, &alg_256_B,
+    { "ECDHE from RFC 9367 A.2", &alg_256_B,
       tls13_256_client_priv, tls13_256_client_pub,
       tls13_256_server_priv, tls13_256_server_pub,
       NULL, 0, -1, 32,
@@ -563,13 +562,13 @@ static void test_key(const char *algo, const char *paramset)
     T(set_params(ctx, 8, 128) <= 0);    /* no such hash */
     EVP_PKEY_CTX_free(ctx);
 
-    if (provider) {
-        /* ECDHE */
-        test_mode(a, b, 0, -1, size, ecdhe);
-        test_mode(a, b, 0, 0, size, out);
-        T(memcmp(out, ecdhe, size) == 0);
-        T(memcmp(vko, ecdhe, 32) != 0);
+    /* ECDHE: no UKM */
+    test_mode(a, b, 0, -1, size, ecdhe);
+    test_mode(a, b, 0, 0, size, out);
+    T(memcmp(out, ecdhe, size) == 0);
+    T(memcmp(vko, ecdhe, 32) != 0);
 
+    if (provider) {
         /* the parameters do not outlive the initialization */
         ctx = new_ctx(a, b);
         T(set_params(ctx, 8, 512) > 0);
@@ -578,9 +577,6 @@ static void test_key(const char *algo, const char *paramset)
         derive(ctx, out, size);
         T(memcmp(out, ecdhe, size) == 0);
         EVP_PKEY_CTX_free(ctx);
-    } else {
-        /* the engine has no ECDHE */
-        test_derive_fails(a, b, 0, -1);
     }
 
     EVP_PKEY_free(a);
@@ -599,8 +595,7 @@ int main(void)
     printf("%s\n", provider ? "provider" : "engine");
 
     for (i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
-        if (provider || !examples[i].provider_only)
-            test_example(i);
+        test_example(i);
     }
 
     test_key("gost2001", "A");

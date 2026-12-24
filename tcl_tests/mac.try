@@ -58,6 +58,8 @@ test "Вычисление MAC gost89" {
 	mac_testcase "gost-mac" "dgst.dat" "37f646d2" "-macopt key:12345678901234567890123456789012"
 } 0 1
 
+# dgst -mac with two files: the provider has no MAC through the signing
+# interface of dgst, and "openssl mac" takes one input
 test -skip {[string equal [test_target_name] "openprov"]} "Вычисление двух MAC gost89" {
 	grep gost-mac [openssl "dgst -mac gost-mac -macopt key:12345678901234567890123456789012 dgst.dat dgst.dat"]
 } 0 "GOST-MAC-gost-mac(dgst.dat)= 37f646d2\nGOST-MAC-gost-mac(dgst.dat)= 37f646d2\n"
@@ -82,21 +84,25 @@ test "Вычисление MAC gost8912" {
 	mac_testcase "gost-mac-12" "dgst8.dat" "be70ba5e" "-macopt key:12345678901234567890123456789012"
 } 0 1
 
-test -skip {[string equal [test_target_name] "openprov"]} "Вычисление MAC gost89 со сменой параметров на параметры от gost8912 (symbolic)" {
-	grep gost-mac [openssl "dgst -mac gost-mac -macopt key:12345678901234567890123456789012 -macopt paramset:id-tc26-gost-28147-param-Z dgst8.dat"]
-} 0 "GOST-MAC-gost-mac(dgst8.dat)= be70ba5e\n"
+test "Вычисление MAC gost89 со сменой параметров на параметры от gost8912 (symbolic)" {
+	mac_testcase "gost-mac" "dgst8.dat" "be70ba5e" \
+		"-macopt key:12345678901234567890123456789012 -macopt paramset:id-tc26-gost-28147-param-Z"
+} 0 1
 
-test -skip {[string equal [test_target_name] "openprov"]} "Вычисление MAC gost8912 со сменой параметров на параметры от gost89 (OID)" {
-	grep gost-mac [openssl "dgst -mac gost-mac-12 -macopt key:12345678901234567890123456789012 -macopt paramset:1.2.643.2.2.31.1 dgst8.dat"]
-} 0 "GOST-MAC-12-gost-mac-12(dgst8.dat)= ad9aeae0\n"
+test "Вычисление MAC gost8912 со сменой параметров на параметры от gost89 (OID)" {
+	mac_testcase "gost-mac-12" "dgst8.dat" "ad9aeae0" \
+		"-macopt key:12345678901234567890123456789012 -macopt paramset:1.2.643.2.2.31.1"
+} 0 1
 
-test -skip {[string equal [test_target_name] "openprov"]} "Вычисление MAC gost89 со сменой параметров на параметры 1.2.643.2.2.31.2" {
-	grep gost-mac [openssl "dgst -mac gost-mac -macopt key:12345678901234567890123456789012 -macopt paramset:1.2.643.2.2.31.2 dgst8.dat"]
-} 0 "GOST-MAC-gost-mac(dgst8.dat)= c7fdc644\n"
+test "Вычисление MAC gost89 со сменой параметров на параметры 1.2.643.2.2.31.2" {
+	mac_testcase "gost-mac" "dgst8.dat" "c7fdc644" \
+		"-macopt key:12345678901234567890123456789012 -macopt paramset:1.2.643.2.2.31.2"
+} 0 1
 
-test -skip {[string equal [test_target_name] "openprov"]} "Вычисление MAC gost8912 со сменой параметров на параметры id-Gost28147-89-CryptoPro-B-ParamSet" {
-	grep gost-mac [openssl "dgst -mac gost-mac-12 -macopt key:12345678901234567890123456789012 -macopt paramset:id-Gost28147-89-CryptoPro-B-ParamSet dgst8.dat"]
-} 0 "GOST-MAC-12-gost-mac-12(dgst8.dat)= c7fdc644\n"
+test "Вычисление MAC gost8912 со сменой параметров на параметры id-Gost28147-89-CryptoPro-B-ParamSet" {
+	mac_testcase "gost-mac-12" "dgst8.dat" "c7fdc644" \
+		"-macopt key:12345678901234567890123456789012 -macopt paramset:id-Gost28147-89-CryptoPro-B-ParamSet"
+} 0 1
 
 test "Вычисление MAC gost89 с изменение длины имитовставки (8)" {
 	mac_testcase "gost-mac" "dgst8.dat" "ad9aeae05a7f6f71" \
@@ -113,6 +119,7 @@ test "Вычисление MAC gost89 с изменение длины имит�
 		"-macopt key:12345678901234567890123456789012 -macopt size:2"
 } 0 1
 
+# -sigopt is of the signing interface of dgst, which the provider has not
 test -skip {[string equal [test_target_name] "openprov"]} "Вычисление MAC gost89 с изменение длины имитовставки через sigopt" {
 	mac_testcase "gost-mac" "dgst8.dat" "ad9aea" "-macopt key:12345678901234567890123456789012 -sigopt size:3"
 } 0 1
