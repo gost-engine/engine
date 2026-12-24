@@ -22,6 +22,11 @@ set(GOST_PROV_SOURCE_FILES
         )
 
 # The GOST provider uses this
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libprov/CMakeLists.txt")
+  message(FATAL_ERROR
+    "libprov submodule is not initialized. Run\n"
+    "\tgit submodule update --init --recursive")
+endif()
 add_subdirectory(libprov)
 
 # The GOST provider in module form
