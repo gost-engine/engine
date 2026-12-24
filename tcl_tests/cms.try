@@ -64,8 +64,8 @@ test -createsfiles cms_sign_$alg_fn.pem -skip {![file exist cms_sign_$alg_fn.msg
 
 test -skip {![file exists cms_sign_$alg_fn.pem]} "Checking oids in cms struct" {
 	extract_oids cms_sign_$alg_fn.pem PEM
-} 0 [mkObjList [hash_long_name $alg] [hash_long_name $alg] "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]]  
-# hash_12_256 hash_12_512 hash_94 crypt89_cc are from sMIMECapabilities
+} 0 [mkObjList [hash_long_name $alg] [hash_long_name $alg] {*}[signer_info_oids $alg]]  
+# the end: sMIMECapabilities and signatureAlgorithm, see signer_info_oids
 
 test -skip {![file exists cms_sign_$alg_fn.msg]} "Verifying a message signed with $alg without ca " {
 	grep Veri [openssl "cms -verify -text -in cms_sign_$alg_fn.msg -out cms_verified.txt -noverify -certfile $username/cert.pem"]
@@ -156,7 +156,7 @@ openssl "cms -cmsout -out cms_sign_det_$alg_fn.pem -outform PEM -in cms_sign_det
 # 8. algorithm of current key
 test -skip {![file exists cms_sign_$alg_fn.pem]} "Checking oids in cms struct" {
 	extract_oids cms_sign_det_$alg_fn.pem PEM
-} 0 [mkObjList [hash_long_name $alg] [smime_hash_with_sign_long_name $ca_sign_alg] [alg_long_name $alg] [pubkey_long_name $alg] [param_hash_long_name [param_hash $alg]] [smime_hash_with_sign_long_name  $ca_sign_alg] [hash_long_name $alg] "GOST R 34.11-2012 with 256 bit hash" "GOST R 34.11-2012 with 512 bit hash" "GOST R 34.11-94" "GOST 28147-89" [alg_long_name $alg]]
+} 0 [mkObjList [hash_long_name $alg] [smime_hash_with_sign_long_name $ca_sign_alg] [alg_long_name $alg] [pubkey_long_name $alg] [param_hash_long_name [param_hash $alg]] [smime_hash_with_sign_long_name  $ca_sign_alg] [hash_long_name $alg] {*}[signer_info_oids $alg]]
 
 test -skip {![file exists cms_sign_det_$alg_fn.pem]} "Verifying detached $alg cms_signature" {
 	grep Veri [openssl "cms -verify -binary -content cms_sign.dat -inform PEM -in cms_sign_det_$alg_fn.pem -out cms_verified.txt -noverify"]
