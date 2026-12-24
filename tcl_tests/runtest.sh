@@ -135,7 +135,14 @@ case "$TEST_TARGET_NAME" in
 		# PKCS#12 with the ciphers of the provider needs patches/pkcs12,
 		# applied where TLS is patched
 		if flag_on "$TLS13_PATCHED_OPENSSL"; then
-			BASE_TESTS="$BASE_TESTS pkcs12 ocsp ssl"
+			BASE_TESTS="$BASE_TESTS pkcs12 ssl"
+			# The OCSP responder of OpenSSL 3.x (apps/ocsp.c) looks up the
+			# hash of a CertID with EVP_get_digestbyobj(), so a GOST hash
+			# of the provider gives "internalerror"
+			case "$("$OPENSSL_APP" version 2>/dev/null)" in
+				"OpenSSL 3."*) ;;
+				*) BASE_TESTS="$BASE_TESTS ocsp" ;;
+			esac
 		fi
 		# CMS signatures with the default digest of the key need the CMS
 		# patches of 4.0: CMS_add1_signer() of 3.5 finds the default digest
