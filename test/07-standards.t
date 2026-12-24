@@ -1472,7 +1472,7 @@ subtest 'CMS' => sub {
 subtest 'CMS with GOST 28147-89' => sub {
     skip_all("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider")
         if $target eq 'provider' && Utils::provider_cms_level($openssl_bin) < 2;
-    plan(2);
+    plan(3);
     write_file("$tmp.crt", $rfc4491_cert);
     write_file("$tmp.prv", "-----BEGIN PRIVATE KEY-----\n" .
 'MEUCAQAwHAYGKoUDAgITMBIGByqFAwICJAAGByqFAwICHgEEIgIgCyk74FDQCCva
@@ -1493,10 +1493,14 @@ BgYqhQMCAhUwEwQIvBCLHwv/NCkGByqFAwICHwGADKqOch3uT7Mu4w+hNw==
 '));
     is(run($cmd), "sample text\n", "RFC 4490 9.3: key transport");
 
-    # TODO: the key is wrapped with id-Gost28147-89-None-KeyWrap, which
-    # gost_cms_set_kari_shared_info() does not have: only magma-kexp15 and
-    # kuznyechik-kexp15. Not run(): this command fails now
-    write_file("$tmp.dat", decode_base64(
+    # Key agreement (id-GostR3410-2001-CryptoPro-ESDH), the key wrapped with
+    # id-Gost28147-89-None-KeyWrap. Then the same message with the key wrapped
+    # again with id-Gost28147-89-CryptoPro-KeyWrap and the OID of this wrap:
+    # not in the RFC, made with the KEK and the CEK of test_keywrap_cipher.c
+    SKIP: {
+        skip("OpenSSL has no CMS key agreement with the keys of a provider", 2)
+            if $target eq 'provider';
+        write_file("$tmp.dat", decode_base64(
 'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUD
 AgITMBIGByqFAwICJAAGByqFAwICHgEDQwAEQLNVOfRngZcrpcTZhB8n+4HtCDLm
 mtTyAHi4/4Nk6tIdsHg8ff4DwfQG5DvMFrnF9vYZNxwXuKCqx9GhlLOlNiChCgQI
@@ -1507,10 +1511,21 @@ MjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIBajHOfOTukN
 8ex0aQRoHsefOu24Ox8dSn75pdnLGdXoBAST/YZ+MDgGCSqGSIb3DQEHATAdBgYq
 hQMCAhUwEwQItzXhegc1oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
 '));
-    my $null = File::Spec->devnull();
-    todo 'no GOST 28147-89 key wrap in the key agreement of CMS' => sub {
-        is(`$cmd 2>$null`, "sample text\n", "RFC 4490 9.2: key agreement");
-    };
+        is(run($cmd), "sample text\n", "RFC 4490 9.2: key agreement");
+
+        write_file("$tmp.dat", decode_base64(
+'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUDAgITMBIGByqF
+AwICJAAGByqFAwICHgEDQwAEQLNVOfRngZcrpcTZhB8n+4HtCDLmmtTyAHi4/4Nk6tIdsHg8ff4D
+wfQG5DvMFrnF9vYZNxwXuKCqx9GhlLOlNiChCgQIL/D20YZLMoowHgYGKoUDAgJgMBQGByqFAwIC
+DQEwCQYHKoUDAgIfATCBszCBsDCBgTBtMR8wHQYDVQQDDBZHb3N0UjM0MTAtMjAwMSBleGFtcGxl
+MRIwEAYDVQQKDAlDcnlwdG9Qcm8xCzAJBgNVBAYTAlJVMSkwJwYJKoZIhvcNAQkBFhpHb3N0UjM0
+MTAtMjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIAMG9wApPY6nLqNbFXYm
+7desVuyWLwW4C00/ZAn0sXHPBARfY9tJMDgGCSqGSIb3DQEHATAdBgYqhQMCAhUwEwQItzXhegc1
+oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
+'));
+        is(run($cmd), "sample text\n",
+           "RFC 4490 9.2 with id-Gost28147-89-CryptoPro-KeyWrap");
+    }
 };
 
 # 12. PKCS#12: RFC 9548 A.2 and A.3

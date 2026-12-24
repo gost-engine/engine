@@ -92,6 +92,8 @@ gost2012_512:RSAencryption: "Недопустимое имя объекта" 1 i
 		set algparamcmdline ""
 	}
 
+	# A request of an earlier case would be verified if this one fails
+	file delete -force test.req test.key
 	test $descr {
 		openssl "req -newkey $algname $algparamcmdline -keyout test.key -out test.req -batch -nodes -config $::test::ca/req.conf"
 		set pkcs8 [readpem test.key]

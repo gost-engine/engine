@@ -123,6 +123,7 @@ find_package(Threads REQUIRED)
 add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto Threads::Threads)
 add_integration_test(NAME test_kexp15 ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_keywrap_cipher ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_bad_input ${WITH_ENGINE} ${WITH_PROVIDER}

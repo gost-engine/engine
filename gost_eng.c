@@ -113,6 +113,8 @@ GOST_eng_cipher *gost_cipher_array[] = {
     &ENG_CIPHER_NAME(grasshopper_ctr_acpkm_omac_cipher),
     &ENG_CIPHER_NAME(magma_kexp15_cipher),
     &ENG_CIPHER_NAME(kuznyechik_kexp15_cipher),
+    &ENG_CIPHER_NAME(gost89_none_keywrap_cipher),
+    &ENG_CIPHER_NAME(gost89_cryptopro_keywrap_cipher),
 };
 
 static struct gost_meth_minfo {
@@ -343,12 +345,30 @@ static int gost_engine_destroy(ENGINE* e) {
 static GOST_NID_JOB *missing_NIDs[] = {
     &kuznyechik_mgm_NID,
     &magma_mgm_NID,
+    &gost89_none_keywrap_NID,
+    &gost89_cryptopro_keywrap_NID,
 };
 
 static int create_new_nid_for_gost_nid_job(GOST_NID_JOB *job) {
-    int nid = OBJ_new_nid(1);
-    ASN1_OBJECT *obj =
-        ASN1_OBJECT_create(nid, NULL, 0, job->sn, job->ln);
+    int nid;
+    ASN1_OBJECT *obj;
+
+    /*
+     * With an OID: the table of objects keeps it, and it is found by the
+     * OID if OpenSSL or an earlier load already has it
+     */
+    if (job->oid != NULL) {
+        nid = OBJ_txt2nid(job->oid);
+        if (nid == NID_undef)
+            nid = OBJ_create(job->oid, job->sn, job->ln);
+        if (nid == NID_undef)
+            return 0;
+        job->callback(nid);
+        return 1;
+    }
+
+    nid = OBJ_new_nid(1);
+    obj = ASN1_OBJECT_create(nid, NULL, 0, job->sn, job->ln);
 
     if (!obj || OBJ_add_object(obj) == NID_undef) {
         OPENSSL_free(obj);

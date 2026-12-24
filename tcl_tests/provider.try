@@ -32,6 +32,8 @@ test "Проверка наличия алгоритмов GOST в провай�
         "magma-cfb @ gostprov"
         "{ 1.2.643.7.1.1.7.1.1, magma-kexp15 } @ gostprov"
         "{ 1.2.643.7.1.1.7.2.1, kuznyechik-kexp15 } @ gostprov"
+        "{ 1.2.643.2.2.13.0, id-Gost28147-89-None-KeyWrap } @ gostprov"
+        "{ 1.2.643.2.2.13.1, id-Gost28147-89-CryptoPro-KeyWrap } @ gostprov"
         "magma-ctr @ gostprov"
         "magma-mgm @ gostprov"
         "kuznyechik-mgm @ gostprov"

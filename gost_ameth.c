@@ -235,6 +235,41 @@ BIGNUM *gost_get0_priv_key(const EVP_PKEY *pkey)
 /* FIXME reaarange declarations */
 int pub_decode_gost_ec(EVP_PKEY *pk, const X509_PUBKEY *pub);
 
+/*
+ * The key agreement of RFC 4490 5.2: id-GostR3410-2001-CryptoPro-ESDH with
+ * the key wrap as its parameter (KeyWrapAlgorithm), an 8-byte UKM, and the
+ * KEK from VKO GOST R 34.10-2001 with GOST R 34.11-94. Gives the key wrap
+ * cipher and its parameters, or NULL for another algorithm.
+ */
+static const EVP_CIPHER *gost_cms_kari_rfc4490(const X509_ALGOR *alg,
+                                               X509_ALGOR **wrap)
+{
+	ASN1_OBJECT *esdh = OBJ_txt2obj(OID_gost2001_cryptopro_esdh, 1);
+	const EVP_CIPHER *cipher = NULL;
+	int nid;
+
+	*wrap = NULL;
+	if (esdh == NULL || OBJ_cmp(alg->algorithm, esdh) != 0
+	    || alg->parameter == NULL
+	    || alg->parameter->type != V_ASN1_SEQUENCE)
+		goto end;
+	*wrap = ASN1_TYPE_unpack_sequence(ASN1_ITEM_rptr(X509_ALGOR),
+	                                  alg->parameter);
+	if (*wrap == NULL)
+		goto end;
+	nid = OBJ_obj2nid((*wrap)->algorithm);
+	if (nid != NID_undef && (nid == GOST_cipher_nid(&gost89_none_keywrap_cipher)
+	        || nid == GOST_cipher_nid(&gost89_cryptopro_keywrap_cipher)))
+		cipher = EVP_get_cipherbynid(nid);
+	if (cipher == NULL) {
+		X509_ALGOR_free(*wrap);
+		*wrap = NULL;
+	}
+ end:
+	ASN1_OBJECT_free(esdh);
+	return cipher;
+}
+
 static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *ri)
 {
 	int ret = 0;
@@ -252,6 +287,9 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 	unsigned char shared_key[64];
 	size_t shared_key_size = 64;
 	const EVP_CIPHER *cipher = NULL;
+	X509_ALGOR *wrap = NULL;	/* RFC 4490: the key wrap */
+	int ukm_len = 32, iv_offset = 24;
+	EVP_CIPHER_CTX *kari_ctx = CMS_RecipientInfo_kari_get0_ctx(ri);
 
 	if (CMS_RecipientInfo_kari_get0_alg(ri, &alg, &ukm) == 0)
 		goto err;
@@ -260,13 +298,19 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		  goto err;
 
 	nid = OBJ_obj2nid(alg->algorithm);
-	if (alg->parameter->type != V_ASN1_SEQUENCE)
+	if (alg->parameter == NULL || alg->parameter->type != V_ASN1_SEQUENCE)
 		  goto err;
 
 	switch (nid) {
 		case NID_kuznyechik_kexp15:
 		case NID_magma_kexp15:
 			cipher = EVP_get_cipherbynid(nid);
+			break;
+		default:
+			/* the UKM is the IV of the key wrap */
+			cipher = gost_cms_kari_rfc4490(alg, &wrap);
+			ukm_len = 8;
+			iv_offset = 0;
 			break;
 	}
 
@@ -275,8 +319,11 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		  goto err;
   }
 
-	/* It is optional in CMS; the IV of the key wrap starts at the byte 24 */
-	if (ukm == NULL || ASN1_STRING_length(ukm) != 32) {
+	/*
+	 * It is optional in CMS, but needed here. R 1323565.1.025: 32 bytes,
+	 * the IV of the key wrap starts at the byte 24; RFC 4490: 8 bytes
+	 */
+	if (ukm == NULL || ASN1_STRING_length(ukm) != ukm_len) {
 		GOSTerr(GOST_F_GOST_CMS_SET_KARI_SHARED_INFO, GOST_R_UKM_NOT_SET);
 		goto err;
 	}
@@ -347,15 +394,21 @@ static int gost_cms_set_kari_shared_info(EVP_PKEY_CTX *pctx, CMS_RecipientInfo *
 		goto err;
 	}
 
-	EVP_CIPHER_CTX_set_flags(CMS_RecipientInfo_kari_get0_ctx(ri), EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
-	if (EVP_DecryptInit_ex(CMS_RecipientInfo_kari_get0_ctx(ri), cipher, NULL,
-		shared_key, ASN1_STRING_get0_data(ukm)+24) == 0)
+	EVP_CIPHER_CTX_set_flags(kari_ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+	/* RFC 4490: the S-box from Gost28147-89-KeyWrapParameters */
+	if (wrap != NULL
+	    && (EVP_DecryptInit_ex(kari_ctx, cipher, NULL, NULL, NULL) == 0
+	        || EVP_CIPHER_asn1_to_param(kari_ctx, wrap->parameter) <= 0))
+		goto err;
+	if (EVP_DecryptInit_ex(kari_ctx, wrap != NULL ? NULL : cipher, NULL,
+		shared_key, ASN1_STRING_get0_data(ukm) + iv_offset) == 0)
 			goto err;
 
 	ret = 1;
 err:
 	EVP_PKEY_free(peer_key);
 	X509_PUBKEY_free(tmp);
+	X509_ALGOR_free(wrap);
 	OPENSSL_cleanse(shared_key, sizeof(shared_key));
 
 	return ret;

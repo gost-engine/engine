@@ -676,6 +676,8 @@ MAKE_FUNCTIONS(grasshopper_ctr_acpkm_omac_cipher);
 MAKE_FUNCTIONS(grasshopper_mgm_cipher);
 MAKE_FUNCTIONS(magma_kexp15_cipher);
 MAKE_FUNCTIONS(kuznyechik_kexp15_cipher);
+MAKE_FUNCTIONS(gost89_none_keywrap_cipher);
+MAKE_FUNCTIONS(gost89_cryptopro_keywrap_cipher);
 
 /* The OSSL_ALGORITHM for the provider's operation query function */
 const OSSL_ALGORITHM GOST_prov_ciphers[] = {
@@ -717,5 +719,10 @@ const OSSL_ALGORITHM GOST_prov_ciphers[] = {
       magma_kexp15_cipher_functions },
     { SN_kuznyechik_kexp15 ":1.2.643.7.1.1.7.2.1", NULL,
       kuznyechik_kexp15_cipher_functions },
+    /* the key wraps of RFC 4357 6.1 and 6.3 */
+    { SN_gost89_none_keywrap ":" OID_gost89_none_keywrap, NULL,
+      gost89_none_keywrap_cipher_functions },
+    { SN_gost89_cryptopro_keywrap ":" OID_gost89_cryptopro_keywrap, NULL,
+      gost89_cryptopro_keywrap_cipher_functions },
     { NULL , NULL, NULL }
 };
