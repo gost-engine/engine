@@ -27,7 +27,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -39,7 +38,6 @@ jobs:
             GOST_BUILD_PROVIDER: OFF
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -52,7 +50,6 @@ jobs:
             GOST_BUILD_PROVIDER: OFF
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -65,7 +62,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -79,7 +75,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -95,7 +90,6 @@ jobs:
             GOST_SKIP_TCL_TESTS: 1
         steps:
             - uses: actions/checkout@v7
-              with:
             # ThreadSanitizer does not start with more random bits of mmap()
             - run: sudo sysctl vm.mmap_rnd_bits=28
             - run: .github/before_script.sh
@@ -110,7 +104,6 @@ jobs:
             GOST_BUILD_ENGINE: OFF
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -125,7 +118,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -136,7 +128,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -149,7 +140,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -163,7 +153,6 @@ jobs:
             GOST_PROVIDER_ENABLE_ONLINE_TESTS: 0 # macOS runner has no network access to infotecs TLS1.3 server
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -174,7 +163,6 @@ jobs:
             ASAN: -DASAN=1
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -186,7 +174,6 @@ jobs:
             USE_RPATH:
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -202,7 +189,6 @@ jobs:
             GOST_CMAKE_ARGS: -DGOST_ENABLE_SSSE3=ON
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -219,6 +205,5 @@ jobs:
             OPENSSL_BRANCH: openssl-4.0.0
         steps:
             - uses: actions/checkout@v7
-              with:
             - run: .github/before_script.sh
             - run: .github/script.sh
