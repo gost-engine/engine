@@ -392,7 +392,11 @@ jobs:
                   $env:OPENSSL_ENGINES = "$pwd\bin\Release"
                   Copy-Item -Path "$pwd\openssl\_dest\Program Files\OpenSSL\bin\*.dll" -Destination "$pwd\bin\Release"
                   ctest -C Release -R '^test_hw$' -V
-                  ctest -C Release --output-on-failure
+                  ctest -C Release -E '^(engine|test_sum_tools)$' --output-on-failure
+                  $rc = $LASTEXITCODE
+                  # the perl tests with the output of prove, also when they pass
+                  ctest -C Release -R '^(engine|test_sum_tools)$' -V
+                  if ($rc -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
             # The selection is pinned by masks (arch/README.md), whatever the
             # CPU of the runner has more: test_hw fails on a fallback
             - name: Run tests (NEON and PMULL, Kuznyechik without EOR3)
