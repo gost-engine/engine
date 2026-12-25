@@ -33,12 +33,7 @@ help:
 	done	
 
 
-update:
-	git submodule update --init
-
-
-
-$(RELEASES): update
+$(RELEASES):
 	docker build \
 		--file Dockerfile.$@ \
 		--tag $(DOCKER_IMAGE):$(VERSION)-$@ \

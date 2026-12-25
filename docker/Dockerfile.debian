@@ -14,7 +14,6 @@ COPY CMakeLists.txt .
 COPY *.c *.h gost.ec gostsum.1 gost12sum.1 LICENSE .
 COPY benchmark/ benchmark/
 COPY etalon/    etalon/
-COPY libprov/   libprov/
 COPY patches/   patches/
 COPY tcl_tests/ tcl_tests/
 COPY test/      test/ 

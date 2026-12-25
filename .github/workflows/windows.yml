@@ -160,8 +160,6 @@ jobs:
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
-              with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -196,8 +194,6 @@ jobs:
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
-              with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -240,8 +236,6 @@ jobs:
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
-              with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -278,8 +272,6 @@ jobs:
         runs-on: windows-latest
         steps:
             - uses: actions/checkout@v7
-              with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -351,8 +343,6 @@ jobs:
         runs-on: windows-11-arm
         steps:
             - uses: actions/checkout@v7
-              with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
