@@ -1,5 +1,8 @@
 #!/usr/bin/perl
 use Test2::V0;
+# Files are written as bytes: on Windows the text mode would turn LF into
+# CR LF in the test data
+use open OUT => ':raw';
 skip_all('This test is only suitable for the engine')
     unless $ARGV[0] eq 'engine';
 plan(7);
@@ -44,7 +47,9 @@ $engine_info= <<EOINF;
 EOINF
 }
 
-$ENV{'OPENSSL_CONF'}=abs_path("no_such_file.cfg");
+# a file that does not exist: abs_path() needs one on Windows
+use File::Spec;
+$ENV{'OPENSSL_CONF'}=File::Spec->rel2abs("no_such_file.cfg");
 is(`openssl engine -c $engine`,
 $engine_info,
 "load engine without any config");

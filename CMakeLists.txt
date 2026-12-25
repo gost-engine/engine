@@ -126,7 +126,17 @@ else()
   set(GOST_ECP_SOURCE_FILES ${GOST_ECP_ECCKIILA_FILES})
 endif()
 
-if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+if (CMAKE_C_COMPILER_ID MATCHES "Clang"
+    AND CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  # clang-cl (Windows, the AArch64 code needs it: arch/aarch64): the options
+  # of cl.exe; /W3 of clang-cl is -Wall of clang, its -Wall would be
+  # -Weverything
+  add_definitions(-D_CRT_SECURE_NO_WARNINGS)
+  add_definitions(-D_CRT_DEPRECATED_NO_WARNINGS)
+  add_definitions(-D_CRT_NONSTDC_NO_WARNINGS)
+  add_compile_options(/W3 /WX -Wno-unused-parameter -Wno-unused-function
+    -Wno-error=deprecated-declarations -Wno-error=\#warnings)
+elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
   set(CMAKE_C_FLAGS_RELEASE -O2)
   set(CMAKE_C_FLAGS_DEBUG "-O0 -ggdb")
   set(CMAKE_C_FLAGS_RELWITHDEBINFO "-O2 -ggdb")
@@ -190,10 +200,6 @@ if (TSAN)
   endif()
   message(STATUS "thread sanitizer enabled")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=thread -g3 -fno-omit-frame-pointer")
-endif()
-
-if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-  set(SKIP_PERL_TESTS 1)
 endif()
 
 set(CMAKE_C_STANDARD 90)

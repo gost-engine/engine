@@ -42,16 +42,17 @@ static OSSL_PARAM *paramset(OSSL_PARAM *p, const char *name)
 }
 
 /* The MAC of |data| as hex, NULL on an error */
-static const char *mac_hex(EVP_MAC_CTX *ctx, char *hex)
+static const char *mac_hex(EVP_MAC_CTX *ctx, char *hex, size_t hexsize)
 {
     unsigned char out[8];
     size_t len = 0, i;
 
     if (!EVP_MAC_update(ctx, data, sizeof(data))
-        || !EVP_MAC_final(ctx, out, &len, sizeof(out)))
+        || !EVP_MAC_final(ctx, out, &len, sizeof(out))
+        || hexsize < 2 * len + 1)
         return NULL;
     for (i = 0; i < len; i++)
-        sprintf(hex + 2 * i, "%02x", out[i]);
+        snprintf(hex + 2 * i, hexsize - 2 * i, "%02x", out[i]);
     return hex;
 }
 
@@ -80,21 +81,21 @@ int main(void)
     /* the same values as test/02-mac.t */
     ctx = EVP_MAC_CTX_new(mac);
     check(ctx != NULL && EVP_MAC_init(ctx, key, 32, paramset(p, "1.2.643.2.2.31.2"))
-          && same(mac_hex(ctx, h1), "1f0d453b"),
+          && same(mac_hex(ctx, h1, sizeof(h1)), "1f0d453b"),
           "gost-mac, parameter set B with the key");
 
     /* the parameter set after the key: the key is set again */
     check(EVP_MAC_init(ctx, key, 32, NULL)
           && EVP_MAC_CTX_set_params(ctx, paramset(p, "1.2.643.2.2.31.3"))
           && EVP_MAC_init(ctx, NULL, 0, NULL)
-          && same(mac_hex(ctx, h1), "a37880fe"),
+          && same(mac_hex(ctx, h1, sizeof(h1)), "a37880fe"),
           "gost-mac, parameter set C after the key");
 
     /* a copy keeps the parameter set */
     check(EVP_MAC_init(ctx, key, 32, paramset(p, "1.2.643.2.2.31.4"))
           && (dup = EVP_MAC_CTX_dup(ctx)) != NULL
-          && same(mac_hex(dup, h1), "66ec7e82")
-          && same(mac_hex(ctx, h2), "66ec7e82"),
+          && same(mac_hex(dup, h1, sizeof(h1)), "66ec7e82")
+          && same(mac_hex(ctx, h2, sizeof(h2)), "66ec7e82"),
           "gost-mac, a copy of the context with parameter set D");
     EVP_MAC_CTX_free(dup);
     EVP_MAC_CTX_free(ctx);
@@ -103,9 +104,10 @@ int main(void)
     check(ctx != NULL
           && EVP_MAC_init(ctx, key, 32,
                           paramset(p, "id-Gost28147-89-CryptoPro-A-ParamSet"))
-          && same(mac_hex(ctx, h1), "2ee8d13d"),
+          && same(mac_hex(ctx, h1, sizeof(h1)), "2ee8d13d"),
           "gost-mac-12, parameter set A by name");
-    check(EVP_MAC_init(ctx, key, 32, NULL) && same(mac_hex(ctx, h1), "2ee8d13d"),
+    check(EVP_MAC_init(ctx, key, 32, NULL)
+          && same(mac_hex(ctx, h1, sizeof(h1)), "2ee8d13d"),
           "gost-mac-12, the parameter set stays for a new key");
 
     /* errors */

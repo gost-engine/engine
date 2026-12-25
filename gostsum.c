@@ -25,10 +25,12 @@ typedef SSIZE_T ssize_t;
 # include <io.h>
 #endif
 #include <string.h>
+#include <errno.h>
 #include "gosthash.h"
 #define BUF_SIZE 262144
-int hash_file(gost_hash_ctx * ctx, char *filename, char *sum, int mode);
-int hash_stream(gost_hash_ctx * ctx, int fd, char *sum);
+int hash_file(gost_hash_ctx * ctx, char *filename, char *sum, size_t sumsize,
+              int mode);
+int hash_stream(gost_hash_ctx * ctx, int fd, char *sum, size_t sumsize);
 int get_line(FILE *f, char *hash, char *filename);
 void help()
 {
@@ -97,7 +99,8 @@ int main(int argc, char **argv)
         }
         while (get_line(check_file, inhash, filename)) {
             count++;
-            if (!hash_file(&ctx, filename, calcsum, open_mode)) {
+            if (!hash_file(&ctx, filename, calcsum, sizeof(calcsum),
+                           open_mode)) {
                 errors++;
                 continue;
             }
@@ -136,7 +139,7 @@ int main(int argc, char **argv)
             _setmode(fileno(stdin), O_BINARY);
         }
 #endif
-        if (!hash_stream(&ctx, fileno(stdin), sum)) {
+        if (!hash_stream(&ctx, fileno(stdin), sum, sizeof(sum))) {
             perror("stdin");
             exit(1);
         }
@@ -145,7 +148,7 @@ int main(int argc, char **argv)
     }
     for (i = optind; i < argc; i++) {
         char sum[65];
-        if (!hash_file(&ctx, argv[i], sum, open_mode)) {
+        if (!hash_file(&ctx, argv[i], sum, sizeof(sum), open_mode)) {
             errors++;
         } else {
             printf("%s %s\n", sum, argv[i]);
@@ -154,14 +157,15 @@ int main(int argc, char **argv)
     exit(errors ? 1 : 0);
 }
 
-int hash_file(gost_hash_ctx * ctx, char *filename, char *sum, int mode)
+int hash_file(gost_hash_ctx * ctx, char *filename, char *sum, size_t sumsize,
+              int mode)
 {
     int fd;
     if ((fd = open(filename, mode)) < 0) {
         perror(filename);
         return 0;
     }
-    if (!hash_stream(ctx, fd, sum)) {
+    if (!hash_stream(ctx, fd, sum, sumsize)) {
         perror(filename);
         close(fd);
         return 0;
@@ -170,11 +174,17 @@ int hash_file(gost_hash_ctx * ctx, char *filename, char *sum, int mode)
     return 1;
 }
 
-int hash_stream(gost_hash_ctx * ctx, int fd, char *sum)
+int hash_stream(gost_hash_ctx * ctx, int fd, char *sum, size_t sumsize)
 {
     unsigned char buffer[BUF_SIZE];
     ssize_t bytes;
     int i;
+
+    /* the digest in hex and the terminating NUL */
+    if (sumsize < 2 * 32 + 1) {
+        errno = ERANGE;
+        return 0;
+    }
     start_hash(ctx);
     while ((bytes = read(fd, buffer, BUF_SIZE)) > 0) {
         hash_block(ctx, buffer, bytes);
@@ -184,7 +194,7 @@ int hash_stream(gost_hash_ctx * ctx, int fd, char *sum)
     }
     finish_hash(ctx, buffer);
     for (i = 0; i < 32; i++) {
-        sprintf(sum + 2 * i, "%02x", buffer[31 - i]);
+        snprintf(sum + 2 * i, sumsize - 2 * i, "%02x", buffer[31 - i]);
     }
     return 1;
 }

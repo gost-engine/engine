@@ -278,7 +278,8 @@ add_unit_test(NAME test_hw)
 if(NOT SKIP_PERL_TESTS)
     execute_process(COMMAND perl -MTest2::V0 -e ""
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
-    find_program(HAVE_PROVE NAMES prove)
+    # the prove script itself, not prove.bat of Windows: it is run by perl
+    find_program(HAVE_PROVE NAMES prove NAMES_PER_DIR)
     if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
       # gostsum and gost12sum with the examples of the standards (etalon/)
       add_test(NAME test_sum_tools
@@ -290,14 +291,14 @@ if(NOT SKIP_PERL_TESTS)
       if (GOST_BUILD_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         add_test(NAME engine
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
+            COMMAND perl ${HAVE_PROVE} --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         set_tests_properties(engine PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
       endif()
       if (GOST_BUILD_PROVIDER)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         add_test(NAME provider
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
+            COMMAND perl ${HAVE_PROVE} --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         set_tests_properties(provider PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
       endif()

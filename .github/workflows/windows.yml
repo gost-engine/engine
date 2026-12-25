@@ -148,7 +148,17 @@ jobs:
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-5-10.outputs.openssl-head }}
+            # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
+            - name: Perl modules for the tests
+              run: |
+                  perl -MTest2::V0 -e 1 2>$null
+                  if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
+                  perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin -DGOST_BUILD_PROVIDER=0 .
+            - name: Check that the perl tests are configured
+              run: |
+                  $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
+                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -169,7 +179,17 @@ jobs:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-3-5-10-patch.outputs.openssl-head }}
             # with the architecture-specific code (off by default)
+            # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
+            - name: Perl modules for the tests
+              run: |
+                  perl -MTest2::V0 -e 1 2>$null
+                  if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
+                  perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin -DGOST_BUILD_ENGINE=OFF -DGOST_ENABLE_SSSE3=ON -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON .
+            - name: Check that the perl tests are configured
+              run: |
+                  $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
+                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -196,7 +216,17 @@ jobs:
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-4-0-0.outputs.openssl-head }}
+            # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
+            - name: Perl modules for the tests
+              run: |
+                  perl -MTest2::V0 -e 1 2>$null
+                  if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
+                  perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin .
+            - name: Check that the perl tests are configured
+              run: |
+                  $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
+                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -216,7 +246,17 @@ jobs:
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ needs.msvc-openssl-master.outputs.openssl-head }}
+            # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
+            - name: Perl modules for the tests
+              run: |
+                  perl -MTest2::V0 -e 1 2>$null
+                  if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
+                  perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
             - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin .
+            - name: Check that the perl tests are configured
+              run: |
+                  $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
+                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -224,3 +264,105 @@ jobs:
                   $env:OPENSSL_MODULES = "$pwd\bin\Debug"
                   Copy-Item -Path "$pwd\openssl\_dest\Program Files\OpenSSL\bin\*.dll" -Destination "$pwd\bin\Debug"
                   ctest -C Debug -E pkcs12_rfc9337 --output-on-failure
+
+    # Windows on Arm (AArch64): OpenSSL 3.5 built natively with MSVC, the
+    # engine with clang-cl and the NEON code (arch/aarch64, off by default).
+    # clang-cl because the NEON code needs the target attributes of
+    # GCC/Clang (PMULL, EOR3); its objects link with those of MSVC.
+    msvc-openssl-3-5-10-arm64:
+        runs-on: windows-11-arm
+        outputs:
+            openssl-head: ${{ steps.openssl.outputs.head }}-${{ steps.workflow.outputs.id }}
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/checkout@v7
+              with:
+                  repository: openssl/openssl
+                  path: openssl
+                  ref: openssl-3.5.10
+                  fetch-depth: 0
+            - run: echo "head=$(git -C openssl describe --always --long)" >> $env:GITHUB_OUTPUT
+              id: openssl
+            - run: echo "id=$(git rev-parse HEAD:.github/workflows/windows.yml)" >> $env:GITHUB_OUTPUT
+              id: workflow
+            - uses: actions/cache@v6
+              id: cache
+              with:
+                  path: openssl/_dest
+                  key: ${{ runner.os }}-${{ runner.arch }}-openssl-${{ steps.openssl.outputs.head }}-${{ steps.workflow.outputs.id }}
+            - uses: ilammy/msvc-dev-cmd@v1
+              with:
+                  arch: arm64
+            - name: Build OpenSSL
+              if: steps.cache.outputs.cache-hit != 'true'
+              working-directory: openssl
+              run: |
+                  perl Configure no-makedepend no-tests no-asm VC-WIN64-ARM
+                  perl configdata.pm --dump
+                  nmake /S build_libs build_programs
+                  nmake /S install_sw DESTDIR=_dest
+
+    clang-cl-engine-openssl-3-5-10-arm64:
+        needs: msvc-openssl-3-5-10-arm64
+        runs-on: windows-11-arm
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  submodules: true
+            - uses: actions/cache@v6
+              with:
+                  path: openssl/_dest
+                  key: ${{ runner.os }}-${{ runner.arch }}-openssl-${{ needs.msvc-openssl-3-5-10-arm64.outputs.openssl-head }}
+                  fail-on-cache-miss: true
+            - uses: ilammy/msvc-dev-cmd@v1
+              with:
+                  arch: arm64
+            # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
+            - name: Perl modules for the tests
+              run: |
+                  perl -MTest2::V0 -e 1 2>$null
+                  if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
+                  perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
+            - name: Configure
+              run: |
+                  $cc = (Get-Command clang-cl -ErrorAction SilentlyContinue).Source
+                  if (-not $cc) { $cc = "$env:ProgramFiles\LLVM\bin\clang-cl.exe" }
+                  & $cc --version
+                  # the target explicitly: an x64 clang-cl (emulated) would build x64
+                  cmake -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$cc" `
+                      -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc `
+                      -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" `
+                      -DOPENSSL_ENGINES_DIR=bin -DGOST_BUILD_PROVIDER=0 -DGOST_ENABLE_NEON=ON .
+                  Select-String -Path CMakeCache.txt -Pattern '^(CMAKE_C_COMPILER|CMAKE_LINKER|GOST_ENABLE_NEON)[:=]'
+                  Get-Content CMakeFiles\*\CMakeSystem.cmake | Select-String 'PROCESSOR'
+            - name: Check that the perl tests are configured
+              run: |
+                  $n = (ctest -C Release -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
+                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+            - run: cmake --build .
+            - name: Run tests (the CPU features of the runner)
+              run: |
+                  $env:OPENSSL_ENGINES = "$pwd\bin\Release"
+                  Copy-Item -Path "$pwd\openssl\_dest\Program Files\OpenSSL\bin\*.dll" -Destination "$pwd\bin\Release"
+                  ctest -C Release -R '^test_hw$' -V
+                  ctest -C Release --output-on-failure
+            # The selection is pinned by masks (arch/README.md), whatever the
+            # CPU of the runner has more: test_hw fails on a fallback
+            - name: Run tests (NEON and PMULL, Kuznyechik without EOR3)
+              run: |
+                  $env:OPENSSL_ENGINES = "$pwd\bin\Release"
+                  $env:GOST_CPUCAP = "3"
+                  $env:GOST_TEST_HW_EXPECT = "magma=neon kuznyechik=neon mgm=pmull streebog=generic gost94=generic ec=generic"
+                  ctest -C Release --output-on-failure
+            - name: Run tests (NEON without PMULL, the C tests)
+              run: |
+                  $env:OPENSSL_ENGINES = "$pwd\bin\Release"
+                  $env:GOST_CPUCAP = "1"
+                  $env:GOST_TEST_HW_EXPECT = "magma=neon kuznyechik=neon mgm=generic streebog=generic gost94=generic ec=generic"
+                  ctest -C Release -E '^(engine|test_sum_tools)$' --output-on-failure
+            - name: Run tests (generic code, see arch/README.md)
+              run: |
+                  $env:OPENSSL_ENGINES = "$pwd\bin\Release"
+                  $env:GOST_CPUCAP = "0"
+                  $env:GOST_TEST_HW_EXPECT = "magma=generic kuznyechik=generic mgm=generic streebog=generic gost94=generic ec=generic"
+                  ctest -C Release -E '^(engine|test_sum_tools)$' --output-on-failure

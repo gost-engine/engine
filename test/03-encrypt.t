@@ -1,5 +1,8 @@
 #!/usr/bin/perl
 use Test2::V0;
+# Files are written as bytes: on Windows the text mode would turn LF into
+# CR LF in the test data
+use open OUT => ':raw';
 use Cwd 'abs_path';
 
 my $engine_name = $ENV{ENGINE_NAME} || 'gost';
@@ -73,6 +76,18 @@ EOCFG
     },
 );
 
+# The output of a command as bytes: backticks read a pipe in text mode on
+# Windows, which changes CR LF in binary output. $? is set as by backticks.
+sub run_raw {
+    my ($cmd) = @_;
+    open(my $p, '-|', $cmd) or return '';
+    binmode $p;
+    local $/;
+    my $out = <$p>;
+    close $p;
+    return $out // '';
+}
+
 sub crypt_test {
     my %p = @_;
     my $test_type = $p{-testtype};
@@ -85,7 +100,7 @@ sub crypt_test {
 
     $ENV{'CRYPT_PARAMS'} = $p{-paramset} if exists $p{-paramset};
     my $ccmd = "openssl enc${args} -e -$p{-alg} -K $p{-key} -iv $p{-iv} -in $result_name.clear";
-    my $ctext = `$ccmd`;
+    my $ctext = run_raw($ccmd);
     unless (is($?,0,"$p{-name} - Trying to encrypt")) {
         diag("Command was: $ccmd");
     }
@@ -94,7 +109,7 @@ sub crypt_test {
     print $f $ctext;
     close $f;
     my $ocmd = "openssl enc${args} -d -$p{-alg} -K $p{-key} -iv $p{-iv} -in $result_name.enc";
-    my $otext = `$ocmd`;
+    my $otext = run_raw($ocmd);
     unless(is($?,0,"$p{-name} - Trying to decrypt")) {
         diag("Command was: $ocmd");
     }
