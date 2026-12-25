@@ -1,6 +1,9 @@
 name: CI (windows)
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
     msvc-openssl-3-5-10-patch:
         runs-on: windows-latest

@@ -15,6 +15,9 @@ env:
     PATCH_OPENSSL: 0
     GOST_PROVIDER_ENABLE_ONLINE_TESTS: 1
 
+permissions:
+  contents: read
+
 jobs:
     gcc-engine-openssl-3-5-10:
         runs-on: ubuntu-latest

@@ -43,6 +43,9 @@ env:
     # SHA-256 of the archive, checked before it is used
     SDE_SHA256: 50b320cd226acef7a491f5b321fc1be3c3c7984f9e27a456e64894b5b0979dd3
 
+permissions:
+  contents: read
+
 jobs:
     cpucap-levels:
         runs-on: ubuntu-latest
