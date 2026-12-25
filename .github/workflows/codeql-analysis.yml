@@ -63,8 +63,9 @@ jobs:
     #    uses a compiled language
 
     - run: |
-       curl -L https://cpanmin.us | sudo perl - --sudo App::cpanminus
-       sudo cpanm --notest Test2::V0 > build.log 2>&1 || (cat build.log && exit 1)
+       # Test2::V0: core since Perl 5.40, else the Ubuntu package
+       sudo apt-get update
+       perl -MTest2::V0 -e 1 2> /dev/null || sudo apt-get install -y libtest2-suite-perl
        if [ "$APT_INSTALL" ]; then sudo apt-get install -y $APT_INSTALL; fi
        git clone --depth 1 -b ${OPENSSL_BRANCH} https://github.com/openssl/openssl.git
        export PREFIX=`pwd`/opt
