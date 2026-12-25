@@ -177,8 +177,8 @@ jobs:
                   if ($n -lt 2) {
                       Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
                       perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
-                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
-                      throw "the perl tests are not configured (Test2::V0, prove)"
+                      Select-String -Path CMakeCache.txt -Pattern '^PERL_FOR_TESTS'
+                      throw "the perl tests are not configured (Test2::V0)"
                   }
             - run: cmake --build .
             - name: Run tests
@@ -214,8 +214,8 @@ jobs:
                   if ($n -lt 2) {
                       Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
                       perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
-                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
-                      throw "the perl tests are not configured (Test2::V0, prove)"
+                      Select-String -Path CMakeCache.txt -Pattern '^PERL_FOR_TESTS'
+                      throw "the perl tests are not configured (Test2::V0)"
                   }
             - run: cmake --build .
             - name: Run tests
@@ -259,8 +259,8 @@ jobs:
                   if ($n -lt 2) {
                       Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
                       perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
-                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
-                      throw "the perl tests are not configured (Test2::V0, prove)"
+                      Select-String -Path CMakeCache.txt -Pattern '^PERL_FOR_TESTS'
+                      throw "the perl tests are not configured (Test2::V0)"
                   }
             - run: cmake --build .
             - name: Run tests
@@ -295,8 +295,8 @@ jobs:
                   if ($n -lt 2) {
                       Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
                       perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
-                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
-                      throw "the perl tests are not configured (Test2::V0, prove)"
+                      Select-String -Path CMakeCache.txt -Pattern '^PERL_FOR_TESTS'
+                      throw "the perl tests are not configured (Test2::V0)"
                   }
             - run: cmake --build .
             - name: Run tests
@@ -383,8 +383,8 @@ jobs:
                   if ($n -lt 2) {
                       Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
                       perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
-                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
-                      throw "the perl tests are not configured (Test2::V0, prove)"
+                      Select-String -Path CMakeCache.txt -Pattern '^PERL_FOR_TESTS'
+                      throw "the perl tests are not configured (Test2::V0)"
                   }
             - run: cmake --build .
             - name: Run tests (the CPU features of the runner)

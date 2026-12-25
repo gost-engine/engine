@@ -279,21 +279,12 @@ if(NOT SKIP_PERL_TESTS)
     find_program(PERL_FOR_TESTS perl)
     execute_process(COMMAND perl -MTest2::V0 -e ""
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
-    # the prove script itself, not prove.bat of Windows: it is run by perl.
-    # Looked for where this perl installs its scripts first: the PATH can
-    # have the scripts of another perl, or none (Windows)
-    execute_process(COMMAND perl -MConfig -le "print for @Config{qw(installscript installbin bin)}"
-       OUTPUT_VARIABLE PERL_SCRIPT_DIRS ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-    string(REPLACE "\n" ";" PERL_SCRIPT_DIRS "${PERL_SCRIPT_DIRS}")
-    find_program(HAVE_PROVE NAMES prove NAMES_PER_DIR HINTS ${PERL_SCRIPT_DIRS})
     if(MISSING_TEST2_V0)
       message(STATUS "Perl tests: ${PERL_FOR_TESTS} has no Test2::V0")
-    elseif(NOT HAVE_PROVE)
-      message(STATUS "Perl tests: no prove script of ${PERL_FOR_TESTS} (in ${PERL_SCRIPT_DIRS} or the PATH)")
     else()
-      message(STATUS "Perl tests: ${PERL_FOR_TESTS}, ${HAVE_PROVE}")
+      message(STATUS "Perl tests: ${PERL_FOR_TESTS}")
     endif()
-    if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
+    if(NOT MISSING_TEST2_V0)
       # gostsum and gost12sum with the examples of the standards (etalon/)
       add_test(NAME test_sum_tools
           COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/sumtools.pl
@@ -304,14 +295,14 @@ if(NOT SKIP_PERL_TESTS)
       if (GOST_BUILD_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         add_test(NAME engine
-            COMMAND perl ${HAVE_PROVE} --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
+            COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/prove.pl --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         set_tests_properties(engine PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
       endif()
       if (GOST_BUILD_PROVIDER)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         add_test(NAME provider
-            COMMAND perl ${HAVE_PROVE} --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
+            COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/prove.pl --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         set_tests_properties(provider PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
       endif()
