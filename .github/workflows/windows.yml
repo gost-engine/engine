@@ -166,6 +166,7 @@ jobs:
             # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
             - name: Perl modules for the tests
               run: |
+                  Get-Command perl -All | Format-Table -AutoSize Source
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
@@ -173,7 +174,12 @@ jobs:
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
-                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+                  if ($n -lt 2) {
+                      Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
+                      perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
+                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
+                      throw "the perl tests are not configured (Test2::V0, prove)"
+                  }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -197,6 +203,7 @@ jobs:
             # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
             - name: Perl modules for the tests
               run: |
+                  Get-Command perl -All | Format-Table -AutoSize Source
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
@@ -204,7 +211,12 @@ jobs:
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
-                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+                  if ($n -lt 2) {
+                      Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
+                      perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
+                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
+                      throw "the perl tests are not configured (Test2::V0, prove)"
+                  }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -234,6 +246,7 @@ jobs:
             # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
             - name: Perl modules for the tests
               run: |
+                  Get-Command perl -All | Format-Table -AutoSize Source
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
@@ -243,7 +256,12 @@ jobs:
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
-                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+                  if ($n -lt 2) {
+                      Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
+                      perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
+                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
+                      throw "the perl tests are not configured (Test2::V0, prove)"
+                  }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -266,6 +284,7 @@ jobs:
             # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
             - name: Perl modules for the tests
               run: |
+                  Get-Command perl -All | Format-Table -AutoSize Source
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
@@ -273,7 +292,12 @@ jobs:
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
-                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+                  if ($n -lt 2) {
+                      Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
+                      perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
+                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
+                      throw "the perl tests are not configured (Test2::V0, prove)"
+                  }
             - run: cmake --build .
             - name: Run tests
               run: |
@@ -337,6 +361,7 @@ jobs:
             # The perl tests (test/*.t, test/sumtools.pl) need Test2::V0
             - name: Perl modules for the tests
               run: |
+                  Get-Command perl -All | Format-Table -AutoSize Source
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
@@ -355,7 +380,12 @@ jobs:
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Release -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
-                  if ($n -lt 2) { throw "the perl tests are not configured (Test2::V0, prove)" }
+                  if ($n -lt 2) {
+                      Get-Command perl, prove, prove.bat, cpanm -All -ErrorAction SilentlyContinue | Format-Table -AutoSize Source
+                      perl -MConfig -le "print qq{`$^O `$] `$^X}; print for @Config{qw(installscript installbin)}"
+                      Select-String -Path CMakeCache.txt -Pattern '^(PERL_FOR_TESTS|HAVE_PROVE)'
+                      throw "the perl tests are not configured (Test2::V0, prove)"
+                  }
             - run: cmake --build .
             - name: Run tests (the CPU features of the runner)
               run: |
