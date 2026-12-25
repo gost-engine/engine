@@ -15,6 +15,12 @@ if(GOST_BUILD_ENGINE)
   set_target_properties(gost_engine PROPERTIES
     PREFIX "" OUTPUT_NAME "gost" SUFFIX ${CMAKE_SHARED_LIBRARY_SUFFIX})
   target_link_libraries(gost_engine PRIVATE gost_core gost_err)
+  if(WIN32)
+    # bind_engine and v_check are OPENSSL_EXPORT, which is dllexport only
+    # with OPENSSL_OPT_WINDLL. The Visual Studio generator gets that from
+    # _WINDLL; Ninja and clang-cl do not define _WINDLL.
+    target_compile_definitions(gost_engine PRIVATE OPENSSL_OPT_WINDLL)
+  endif()
 
   if(NOT MSVC)
     # The GOST engine in shared-library form
