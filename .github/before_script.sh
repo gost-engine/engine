@@ -1,14 +1,25 @@
 #!/bin/bash -efux
 
-# Download cpanm and make it executable as a standalone script
-curl -L https://cpanmin.us -o cpanm
-chmod 0755 cpanm
+if command -v apt-get > /dev/null; then
+    sudo apt-get update
+fi
 
-sudo ./cpanm --notest Test2::V0 > build.log 2>&1 \
-    || (cat build.log && exit 1)
+# Test2::V0 for the perl tests: core since Perl 5.40, the system package
+# on Ubuntu, otherwise cpanm. cpanm is taken from its GitHub repository
+# at a fixed commit, not from https://cpanmin.us (which has been down).
+if ! perl -MTest2::V0 -e 1 2> /dev/null; then
+    if command -v apt-get > /dev/null; then
+        sudo apt-get install -y libtest2-suite-perl
+    else
+        curl -fsSL -o cpanm \
+            https://raw.githubusercontent.com/miyagawa/cpanminus/99cef089c7fc3188a19822f594515dbd5295b855/cpanm
+        sudo perl cpanm --notest Test2::V0 > build.log 2>&1 \
+            || (cat build.log && exit 1)
+    fi
+fi
+perl -MTest2::V0 -e 'print "Test2::V0 $Test2::V0::VERSION\n"'
 
 if [ "${APT_INSTALL-}" ]; then
-    sudo apt-get update
     sudo apt-get install -y $APT_INSTALL
 fi
 
