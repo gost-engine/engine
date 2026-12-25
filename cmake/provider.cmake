@@ -38,6 +38,10 @@ set_target_properties(gost_prov PROPERTIES
   COMPILE_DEFINITIONS "BUILDING_GOST_PROVIDER;OPENSSL_NO_DYNAMIC_ENGINE"
   )
 target_link_libraries(gost_prov PRIVATE gost_core libprov ${CMAKE_DL_LIBS})
+if(WIN32)
+  # OSSL_provider_init is OPENSSL_EXPORT: see the note in engine.cmake.
+  target_compile_definitions(gost_prov PRIVATE OPENSSL_OPT_WINDLL)
+endif()
 
 if (NOT MSVC)
   # The GOST provider in library form

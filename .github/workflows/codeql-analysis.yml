@@ -15,10 +15,18 @@ on:
   schedule:
     - cron: '0 2 * * 0'
 
+permissions:
+  contents: read
+
 jobs:
   analyse:
     name: Analyse
     runs-on: ubuntu-latest
+    # upload of the results (github/codeql-action/analyze)
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
 
     steps:
     - name: Checkout repository

@@ -1,0 +1,3 @@
+# Test data whose digests are checked (test/sumtools.pl, etalon/dgst.result):
+# no conversion of the line ends by Git on Windows (core.autocrlf)
+etalon/** -text

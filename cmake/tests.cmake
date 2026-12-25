@@ -276,10 +276,15 @@ add_unit_test(NAME test_gosthash2012)
 add_unit_test(NAME test_hw)
 
 if(NOT SKIP_PERL_TESTS)
+    find_program(PERL_FOR_TESTS perl)
     execute_process(COMMAND perl -MTest2::V0 -e ""
        ERROR_QUIET RESULT_VARIABLE MISSING_TEST2_V0)
-    find_program(HAVE_PROVE NAMES prove)
-    if(NOT MISSING_TEST2_V0 AND HAVE_PROVE)
+    if(MISSING_TEST2_V0)
+      message(STATUS "Perl tests: ${PERL_FOR_TESTS} has no Test2::V0")
+    else()
+      message(STATUS "Perl tests: ${PERL_FOR_TESTS}")
+    endif()
+    if(NOT MISSING_TEST2_V0)
       # gostsum and gost12sum with the examples of the standards (etalon/)
       add_test(NAME test_sum_tools
           COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/sumtools.pl
@@ -290,19 +295,19 @@ if(NOT SKIP_PERL_TESTS)
       if (GOST_BUILD_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         add_test(NAME engine
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
+            COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/prove.pl --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: engine
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-engine)
         set_tests_properties(engine PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
       endif()
       if (GOST_BUILD_PROVIDER)
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         add_test(NAME provider
-            COMMAND prove --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
+            COMMAND perl ${CMAKE_CURRENT_SOURCE_DIR}/test/prove.pl --merge -PWrapOpenSSL ${CMAKE_CURRENT_SOURCE_DIR}/test :: provider
             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-provider)
         set_tests_properties(provider PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
       endif()
     else()
-      message(STATUS "No Test2::V0 perl module (engine and provider tests skipped)")
+      message(STATUS "Perl tests skipped (engine, provider, test_sum_tools)")
     endif()
 endif()
 

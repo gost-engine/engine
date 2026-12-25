@@ -4,10 +4,12 @@
  * Contents licensed under the terms of the OpenSSL license
  * See https://www.openssl.org/source/license.html for details
  */
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(GOST_NO_APPLINK)
 # pragma warning(push, 3)
 # include <openssl/applink.c>
 # pragma warning(pop)
+#endif
+#ifdef _WIN32
 # include <Winsock2.h>
 # include <stdlib.h>
 #else

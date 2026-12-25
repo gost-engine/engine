@@ -4,6 +4,7 @@ skip_all('This test is only suitable for the provider')
     unless $ARGV[0] eq 'provider';
 plan(1);
 use Cwd 'abs_path';
+use File::Spec;
 
 my $provider = 'gostprov';
 my $provider_info = <<EOINF;
@@ -53,7 +54,8 @@ EOCFG
 # Let's check that we can load the provider without config file
 # Note that this still requires a properly defined OPENSSL_MODULES
 {
-    local $ENV{'OPENSSL_CONF'}=abs_path("no_such_file.cfg");
+    # a file that does not exist: abs_path() needs one on Windows
+    local $ENV{'OPENSSL_CONF'}=File::Spec->rel2abs("no_such_file.cfg");
     my $cmd = "openssl list -provider $provider -providers";
     unless (is(`$cmd`, $provider_info,
                "load provider without any config")) {

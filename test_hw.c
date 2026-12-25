@@ -10,7 +10,7 @@
  *   on x86-64 with a floating-point rounding mode and MXCSR flags    *
  *   the EC code must neither depend on nor change.                   *
  **********************************************************************/
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(GOST_NO_APPLINK)
 # pragma warning(push, 3)
 # include <openssl/applink.c>
 # pragma warning(pop)

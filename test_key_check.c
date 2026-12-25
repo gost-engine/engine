@@ -4,7 +4,7 @@
  *
  * This file is distributed under the same license as OpenSSL
  */
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(GOST_NO_APPLINK)
 # pragma warning(push, 3)
 # include <openssl/applink.c>
 # pragma warning(pop)

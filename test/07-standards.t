@@ -70,9 +70,24 @@ sub write_file {
 my @failed_commands;
 sub run {
     my ($cmd, $expected_rc) = @_;
-    my $out = `$cmd`;
+    # As bytes: backticks read a pipe in text mode on Windows, which changes
+    # CR LF in binary output
+    my $out = '';
+    if (open(my $p, '-|', $cmd)) {
+        binmode $p;
+        local $/;
+        $out = <$p> // '';
+        close $p;
+    }
     my $rc = $? & 127 ? "signal " . ($? & 127) : $? >> 8;
     push @failed_commands, "exit code $rc: $cmd" if $rc ne ($expected_rc // 0);
+    return $out;
+}
+
+# The text output of the command, with the line ends of Windows (CR LF of the
+# text mode of openssl) made LF
+sub run_text {
+    (my $out = run(@_)) =~ s/\r\n/\n/g;
     return $out;
 }
 
@@ -88,7 +103,7 @@ sub is_output {
 # Runs the command and looks for the text in its output
 sub like_output {
     my ($cmd, $expected, $name, $expected_rc) = @_;
-    unless (like(run("$cmd 2>&1", $expected_rc), $expected, $name)) {
+    unless (like(run_text("$cmd 2>&1", $expected_rc), $expected, $name)) {
         diag("Command was: $cmd");
     }
 }
@@ -1456,7 +1471,7 @@ subtest 'CMS' => sub {
         my ($title, $file, $type, $option) = @$test;
         my $message = $read_cms->($file);
         write_file("$tmp.dat", $message);
-        is(run("$cms $option 2>$null"), "$text$type.", "$name, $title");
+        is(run_text("$cms $option 2>$null"), "$text$type.", "$name, $title");
         write_file("$tmp.dat", $message =~ s/\Q$type.\E/$type!/r);
         like_output("$cms $option -out $null", qr/erification failure/i, "$name, $title: changed text", 4);
     }
@@ -1469,7 +1484,7 @@ subtest 'CMS' => sub {
                 if $level < $need;
             my $message = $read_cms->($file);
             write_file("$tmp.dat", $message);
-            is(run("$cms $options"), "$text$type.", "$name $title");
+            is(run_text("$cms $options"), "$text$type.", "$name $title");
             last SKIP unless $mac;
             substr($message, -1) ^= "\1";
             write_file("$tmp.dat", $message);
@@ -1502,7 +1517,7 @@ HgEDQwAEQE0rLzOQ5tyj3VUqzd/g7/sx93N+Tv+/eImKK8PNMZQESw5gSJYf28dd
 Em/askCKd7W96vLsNMsjn5uL3Z4SwPYECJeV4ywrrSsMMDgGCSqGSIb3DQEHATAd
 BgYqhQMCAhUwEwQIvBCLHwv/NCkGByqFAwICHwGADKqOch3uT7Mu4w+hNw==
 '));
-    is(run($cmd), "sample text\n", "RFC 4490 9.3: key transport");
+    is(run_text($cmd), "sample text\n", "RFC 4490 9.3: key transport");
 
     # Key agreement (id-GostR3410-2001-CryptoPro-ESDH), the key wrapped with
     # id-Gost28147-89-None-KeyWrap. Then the same message with the key wrapped
@@ -1522,7 +1537,7 @@ MjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIBajHOfOTukN
 8ex0aQRoHsefOu24Ox8dSn75pdnLGdXoBAST/YZ+MDgGCSqGSIb3DQEHATAdBgYq
 hQMCAhUwEwQItzXhegc1oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
 '));
-        is(run($cmd), "sample text\n", "RFC 4490 9.2: key agreement");
+        is(run_text($cmd), "sample text\n", "RFC 4490 9.2: key agreement");
 
         write_file("$tmp.dat", decode_base64(
 'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUDAgITMBIGByqF
@@ -1534,7 +1549,7 @@ MTAtMjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIAMG9wApPY6nLqNbFXYm
 7desVuyWLwW4C00/ZAn0sXHPBARfY9tJMDgGCSqGSIb3DQEHATAdBgYqhQMCAhUwEwQItzXhegc1
 oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
 '));
-        is(run($cmd), "sample text\n",
+        is(run_text($cmd), "sample text\n",
            "RFC 4490 9.2 with id-Gost28147-89-CryptoPro-KeyWrap");
     }
 };

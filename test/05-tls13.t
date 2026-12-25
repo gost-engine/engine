@@ -11,6 +11,9 @@ use ProcessInteractor;
 use Utils;
 
 skip_all('Only for provider') unless $ARGV[0] eq 'provider';
+# s_client runs through sh, and ProcessInteractor.pm waits for its output with
+# select() on pipes: neither is there in Perl of Windows
+skip_all('Not on Windows: needs sh and select() on pipes') if $^O eq 'MSWin32';
 skip_all('Enable with GOST_PROVIDER_ENABLE_ONLINE_TESTS=1')
   unless $ENV{GOST_PROVIDER_ENABLE_ONLINE_TESTS};
 

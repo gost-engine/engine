@@ -6,6 +6,7 @@ package WrapOpenSSL;
 use strict;
 use warnings;
 
+use Config;
 use File::Basename;
 use File::Spec::Functions;
 
@@ -36,9 +37,12 @@ sub load {
             : catdir($openssl_rootdir, 'bin');
     }
 
+    # ':', and ';' on Windows
+    my $sep = $Config{path_sep};
+
     if ($openssl_libdir) {
         # Variants of library paths
-        $ENV{$_} = join(':', $openssl_libdir, $ENV{$_} // ())
+        $ENV{$_} = join($sep, $openssl_libdir, $ENV{$_} // ())
             foreach (
                      'LD_LIBRARY_PATH',    # Linux, ELF HP-UX
                      'DYLD_LIBRARY_PATH',  # MacOS X
@@ -51,16 +55,26 @@ sub load {
     }
 
     if ($openssl_bindir) {
-        # Binary path, works the same everywhere
-        $ENV{PATH} = join(':', $openssl_bindir, $ENV{PATH});
+        # Binary path, works the same everywhere. On Windows it is where the
+        # DLLs of OpenSSL are found too.
+        $ENV{PATH} = join($sep, $openssl_bindir, $ENV{PATH});
         if ($verbose) {
             print STDERR "Added $openssl_bindir to:\n";
             print STDERR "  PATH\n";
         }
     }
+    # The tests put OPENSSL_PROGRAM into the command lines of the shell. On
+    # Windows that is cmd.exe: the path needs backslashes, and quotes for
+    # its spaces ("C:\Program Files\OpenSSL\bin\openssl.exe").
+    if ($^O eq 'MSWin32' && $ENV{OPENSSL_PROGRAM}
+        && $ENV{OPENSSL_PROGRAM} !~ /^"/) {
+        (my $program = $ENV{OPENSSL_PROGRAM}) =~ tr{/}{\\};
+        $ENV{OPENSSL_PROGRAM} = $program =~ /\s/ ? qq{"$program"} : $program;
+    }
     if ($verbose) {
         print STDERR "$_=", $ENV{$_} // '', "\n"
-            foreach qw(LD_LIBRARY_PATH DYLD_LIBRARY_PATH LIBPATH PATH);
+            foreach qw(LD_LIBRARY_PATH DYLD_LIBRARY_PATH LIBPATH PATH
+                       OPENSSL_PROGRAM);
     }
 }
 

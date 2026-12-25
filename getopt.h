@@ -115,6 +115,12 @@ static char EMSG[] = "";
 #define	EMSG		""
 #endif
 
+/*
+ * Declared before the prototypes that use it: otherwise each prototype
+ * declares a struct of its own (cl.exe warns, C4115; clang-cl fails)
+ */
+struct option;
+
 static int getopt_internal(int, char * const *, const char *,
 			   const struct option *, int *, int);
 static int parse_long_options(char * const *, const char *,

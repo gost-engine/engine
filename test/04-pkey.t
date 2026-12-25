@@ -1,5 +1,8 @@
 #!/usr/bin/perl
 use Test2::V0;
+# Files are written as bytes: on Windows the text mode would turn LF into
+# CR LF in the test data
+use open OUT => ':raw';
 my @valid_target = qw(engine provider);
 my $target = $ARGV[0];
 
