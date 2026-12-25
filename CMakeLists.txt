@@ -33,6 +33,12 @@ find_program(OPENSSL_PROGRAM openssl
   PATHS ${OPENSSL_ROOT_DIR} PATH_SUFFIXES apps bin NO_DEFAULT_PATH)
 message(STATUS "Found OpenSSL application: ${OPENSSL_PROGRAM}")
 include_directories(${OPENSSL_INCLUDE_DIR})
+# The test programs include openssl/applink.c with MSVC. OpenSSL installs it
+# only where it has "uplink" (x86, x64), not for Windows on Arm (VC-WIN64-ARM)
+if(MSVC AND NOT EXISTS "${OPENSSL_INCLUDE_DIR}/openssl/applink.c")
+  message(STATUS "No openssl/applink.c in ${OPENSSL_INCLUDE_DIR}: not used")
+  add_compile_definitions(GOST_NO_APPLINK)
+endif()
 set(OPENSSL_MODULES_DIR ${CMAKE_INSTALL_LIBDIR}/ossl-modules)
 
 include("cmake/utils.cmake")
