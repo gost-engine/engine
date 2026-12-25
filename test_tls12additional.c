@@ -8,6 +8,8 @@
 # pragma warning(push, 3)
 # include <openssl/applink.c>
 # pragma warning(pop)
+#endif
+#ifdef _WIN32
 # include <Winsock2.h>
 # include <stdlib.h>
 #else
