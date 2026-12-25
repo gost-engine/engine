@@ -95,9 +95,24 @@ jobs:
               with:
                   path: openssl/_dest
                   key: ${{ runner.os }}-openssl-${{ steps.openssl.outputs.head }}-${{ steps.patches.outputs.id }}-${{ steps.workflow.outputs.id }}
+            # the same series as the Linux jobs (.github/before_script.sh):
+            # OpenSSL 4.0 is always patched in the CI
             - name: Apply patches
               run: |
                   git apply patches/pkcs12/openssl-pkcs12-provider-pbe-4.0.patch
+                  git apply patches/openssl-asn1_item_verify-4.0.patch
+                  git apply patches/openssl-x509_md_fetch-4.0.patch
+                  git apply patches/openssl-tls1.2-4.0.patch
+                  git apply patches/openssl-tls1.3-4.0.patch
+                  git apply patches/openssl-tls1.3-sigalg-of-key-4.0.patch
+                  git apply patches/openssl-cms-md_fetch-4.0.patch
+                  git apply patches/openssl-cms-digest_name-4.0.patch
+                  git apply patches/openssl-cms-null_digest-4.0.patch
+                  git apply patches/openssl-cms-cipher_fetch-4.0.patch
+                  git apply patches/openssl-cms-key_enc_algorithm-4.0.patch
+                  git apply patches/openssl-cms-unprotected_attrs-4.0.patch
+                  git apply patches/openssl-pkcs7-provider-sign-4.0.patch
+                  git apply patches/openssl-ts-provider-digests-4.0.patch
             - uses: ilammy/msvc-dev-cmd@v1
             - name: Build OpenSSL
               if: steps.cache.outputs.cache-hit != 'true'
@@ -222,7 +237,9 @@ jobs:
                   perl -MTest2::V0 -e 1 2>$null
                   if ($LASTEXITCODE -ne 0) { cpanm --notest --quiet Test2::V0 }
                   perl -MTest2::V0 -e "print qq{Test2::V0 `$Test2::V0::VERSION\n}"
-            - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin .
+            # the flags of the patches, as .github/script.sh for 4.0
+            - run: cmake -DOPENSSL_ROOT_DIR="openssl\_dest\Program Files\OpenSSL" -DOPENSSL_ENGINES_DIR=bin `
+                  -DTLS13_PATCHED_OPENSSL=1 -DTLS12_PATCHED_OPENSSL=1 -DCMS_PATCHED_OPENSSL=1 -DPKCS7_PATCHED_OPENSSL=1 .
             - name: Check that the perl tests are configured
               run: |
                   $n = (ctest -C Debug -N -R '^(engine|provider|test_sum_tools)$' | Select-String '^\s*Test\s+#').Count
