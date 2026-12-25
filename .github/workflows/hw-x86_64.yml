@@ -65,7 +65,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - name: CPU
               run: grep -m1 'model name' /proc/cpuinfo; grep -m1 '^flags' /proc/cpuinfo
             - run: .github/before_script.sh
@@ -99,7 +98,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -149,7 +147,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               id: sde-cache
               with:

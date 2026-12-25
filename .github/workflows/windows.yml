@@ -161,7 +161,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -197,7 +196,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -241,7 +239,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -279,7 +276,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest
@@ -352,7 +348,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - uses: actions/cache@v6
               with:
                   path: openssl/_dest

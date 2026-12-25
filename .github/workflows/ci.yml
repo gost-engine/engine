@@ -28,7 +28,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -41,7 +40,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -55,7 +53,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -69,7 +66,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -84,7 +80,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -101,7 +96,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             # ThreadSanitizer does not start with more random bits of mmap()
             - run: sudo sysctl vm.mmap_rnd_bits=28
             - run: .github/before_script.sh
@@ -117,7 +111,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -133,7 +126,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -145,7 +137,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -159,7 +150,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -174,7 +164,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -186,7 +175,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -199,7 +187,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -216,7 +203,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
 
@@ -234,6 +220,5 @@ jobs:
         steps:
             - uses: actions/checkout@v7
               with:
-                  submodules: true
             - run: .github/before_script.sh
             - run: .github/script.sh
