@@ -462,8 +462,8 @@ int main(void)
     test_cipher_params(SN_id_Gost28147_89);
     test_cipher_params(SN_magma_ctr_acpkm);
     test_cipher_params(SN_kuznyechik_ctr_acpkm);
-    test_mgm_ivlen(SN_kuznyechik_mgm, 16);
-    test_mgm_ivlen(SN_magma_mgm, 8);
+    test_mgm_ivlen("kuznyechik-mgm", 16);
+    test_mgm_ivlen("magma-mgm", 8);
     test_partial_keys("gost2012_256", "TCA",
                       "-----BEGIN GOST2012_256 PARAMETERS-----\n"
                       "BgkqhQMHAQIBAQE=\n"
