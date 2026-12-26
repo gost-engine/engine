@@ -305,6 +305,9 @@ void gost_mgm128_init(mgm128_context *ctx, void *key, block128_f block,
 int gost_mgm128_setiv(mgm128_context *ctx, const unsigned char *iv,
                          size_t len)
 {
+    /* the nonce is a block */
+    if (len != (size_t)ctx->blocklen)
+        return 0;
     ctx->len.u[0] = 0;          /* AAD length */
     ctx->len.u[1] = 0;          /* message length */
     ctx->ares = 0;

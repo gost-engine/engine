@@ -400,6 +400,81 @@ int test(const char *algname, const char *paramset, const char *cipher)
     return ret;
 }
 
+/*
+ * A server with a 256-bit and a 512-bit GOST certificate: the client
+ * key exchange is decrypted with the key of the certificate sent.
+ */
+static int test_two_certs(const char *cipher, const char *sigalg, int bits)
+{
+    struct certkey ca, ck256, ck512;
+    SSL_CTX *cctx, *sctx;
+    SSL *serverssl, *clientssl;
+    BIO *s_to_c, *c_to_s;
+    X509 *peer;
+    int i, cdone = 0, sdone = 0;
+
+    printf(cBLUE "Test two certificates, %s, %s" cNORM "\n", cipher, sigalg);
+    certgen("gost2012_256", "A", NULL, &ca);
+    certgen("gost2012_256", "A", &ca, &ck256);
+    certgen("gost2012_512", "A", &ca, &ck512);
+
+    T(sctx = SSL_CTX_new(TLS_server_method()));
+    T(SSL_CTX_use_certificate(sctx, ck256.cert));
+    T(SSL_CTX_use_PrivateKey(sctx, ck256.pkey));
+    T(SSL_CTX_use_certificate(sctx, ck512.cert));
+    T(SSL_CTX_use_PrivateKey(sctx, ck512.pkey));
+    T(SSL_CTX_set_min_proto_version(sctx, TLS1_2_VERSION));
+    T(SSL_CTX_set_max_proto_version(sctx, TLS1_2_VERSION));
+
+    T(cctx = SSL_CTX_new(TLS_client_method()));
+    T(X509_STORE_add_cert(SSL_CTX_get_cert_store(cctx), ca.cert));
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+    T(SSL_CTX_set_cipher_list(cctx, cipher));
+    /* which certificate the server sends */
+    T(SSL_CTX_set1_sigalgs_list(cctx, sigalg));
+
+    T(serverssl = SSL_new(sctx));
+    T(clientssl = SSL_new(cctx));
+    T(s_to_c = BIO_new(BIO_s_mem()));
+    T(c_to_s = BIO_new(BIO_s_mem()));
+    BIO_set_mem_eof_return(s_to_c, -1);
+    BIO_set_mem_eof_return(c_to_s, -1);
+    SSL_set_bio(serverssl, c_to_s, s_to_c);
+    T(BIO_up_ref(s_to_c) && BIO_up_ref(c_to_s));
+    SSL_set_bio(clientssl, s_to_c, c_to_s);
+    SSL_set_connect_state(clientssl);
+    SSL_set_accept_state(serverssl);
+    for (i = 0; i < 10 && !(cdone && sdone); i++) {
+        if (!cdone)
+            cdone = SSL_do_handshake(clientssl) == 1;
+        if (!sdone)
+            sdone = SSL_do_handshake(serverssl) == 1;
+    }
+    if (!(cdone && sdone))
+        ERR_print_errors_fp(stderr);
+    T(cdone && sdone);
+    T(peer = SSL_get0_peer_certificate(clientssl));
+    printf("Cipher:   %s, a %d-bit certificate\n",
+           SSL_get_cipher_name(clientssl),
+           EVP_PKEY_get_bits(X509_get0_pubkey(peer)));
+    T(EVP_PKEY_get_bits(X509_get0_pubkey(peer)) == bits);
+    transfer(clientssl, serverssl, 16, 2);
+
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    X509_free(ck512.cert);
+    EVP_PKEY_free(ck512.pkey);
+    X509_free(ck256.cert);
+    EVP_PKEY_free(ck256.pkey);
+    X509_free(ca.cert);
+    EVP_PKEY_free(ca.pkey);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int ret = 0;
@@ -428,6 +503,13 @@ int main(int argc, char **argv)
 	ret |= test("gost2012_512", "A", ciphers[i]);
 	ret |= test("gost2012_512", "B", ciphers[i]);
 	ret |= test("gost2012_512", "C", ciphers[i]);
+    }
+    if ((p = getenv("TLS12_PATCHED_OPENSSL")) != NULL && *p != '\0'
+        && strcmp(p, "0") != 0) {
+	for (i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); i++) {
+	    ret |= test_two_certs(ciphers[i], "gost2012_256", 256);
+	    ret |= test_two_certs(ciphers[i], "gost2012_512", 512);
+	}
     }
 
     if (ret)

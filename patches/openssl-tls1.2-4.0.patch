@@ -10,6 +10,12 @@ TLS 1.2 with the GOST cipher suites of a provider for OpenSSL 4.0
 
 Upstream WIP: https://github.com/openssl/openssl/pull/29921
 
+Also (not in openssl#29921): the server decrypts the GOST client key exchange
+with the key of the certificate it sent. OpenSSL takes the 512-bit GOST
+key if one is loaded, whatever certificate was sent, so a server with a
+256-bit and a 512-bit GOST certificate failed the handshakes in which it
+sent the 256-bit one (tls_process_cke_gost, tls_process_cke_gost18).
+
 diff --git a/openssl/crypto/evp/ctrl_params_translate.c b/openssl/crypto/evp/ctrl_params_translate.c
 index c515c6cbb..1a88817fe 100644
 --- a/openssl/crypto/evp/ctrl_params_translate.c
@@ -31,7 +37,7 @@ index c515c6cbb..1a88817fe 100644
       * ECX
       * ===
 diff --git a/openssl/crypto/evp/digest.c b/openssl/crypto/evp/digest.c
-index 43fa6b125..e277a64fa 100644
+index e2c8eda66..421cfad1b 100644
 --- a/openssl/crypto/evp/digest.c
 +++ b/openssl/crypto/evp/digest.c
 @@ -738,6 +738,11 @@ int EVP_MD_CTX_ctrl(EVP_MD_CTX *ctx, int cmd, int p1, void *p2)
@@ -47,10 +53,10 @@ index 43fa6b125..e277a64fa 100644
          goto conclude;
      }
 diff --git a/openssl/crypto/evp/evp_enc.c b/openssl/crypto/evp/evp_enc.c
-index 723be6e06..dd8ca1c31 100644
+index b64a96822..ddae33ca0 100644
 --- a/openssl/crypto/evp/evp_enc.c
 +++ b/openssl/crypto/evp/evp_enc.c
-@@ -1111,6 +1111,10 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
+@@ -1125,6 +1125,10 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
          params[0] = OSSL_PARAM_construct_octet_string(
              OSSL_CIPHER_PARAM_AEAD_MAC_KEY, ptr, sz);
          break;
@@ -186,10 +192,36 @@ index acc841f88..d2034362a 100644
  #endif
  
 diff --git a/openssl/ssl/statem/statem_srvr.c b/openssl/ssl/statem/statem_srvr.c
-index 8197a1749..40c51681e 100644
+index 8197a1749..ff2b7d335 100644
 --- a/openssl/ssl/statem/statem_srvr.c
 +++ b/openssl/ssl/statem/statem_srvr.c
-@@ -3624,11 +3624,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+@@ -3551,9 +3551,14 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+     int ret = 0;
+     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+ 
+-    /* Get our certificate private key */
++    /*
++     * Get our certificate private key: that of the certificate sent, as a
++     * 256-bit and a 512-bit GOST certificate may both be loaded
++     */
+     alg_a = s->s3.tmp.new_cipher->algorithm_auth;
+-    if (alg_a & SSL_aGOST12) {
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL && (alg_a & SSL_aGOST12)) {
+         /*
+          * New GOST ciphersuites have SSL_aGOST01 bit too
+          */
+@@ -3564,7 +3569,7 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+         if (pk == NULL) {
+             pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+         }
+-    } else if (alg_a & SSL_aGOST01) {
++    } else if (pk == NULL && (alg_a & SSL_aGOST01)) {
+         pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+     }
+ 
+@@ -3624,11 +3629,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
          /* SSLfatal() already called */
          goto err;
      }
@@ -201,6 +233,22 @@ index 8197a1749..40c51681e 100644
  
      ret = 1;
  err:
+@@ -3665,8 +3665,13 @@ static int tls_process_cke_gost18(SSL_CONNECTION *s, PACKET *pkt)
+         goto err;
+     }
+ 
+-    /* Get our certificate private key */
+-    pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL ? s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey : s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
++    /* Get our certificate private key: that of the certificate sent */
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL)
++        pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL
++            ? s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey
++            : s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
+     if (pk == NULL) {
+         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_HANDSHAKE_STATE);
+         goto err;
 diff --git a/openssl/ssl/t1_lib.c b/openssl/ssl/t1_lib.c
 index ee33c43be..af72aeae2 100644
 --- a/openssl/ssl/t1_lib.c
