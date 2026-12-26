@@ -367,7 +367,7 @@ static void test_cipher_params(const char *name)
  */
 static void test_mgm_ivlen(const char *name, int block)
 {
-    static const unsigned char key[32];
+    static const unsigned char key[32] = { 0 };
     /* the provider, else the engine */
     EVP_CIPHER *fetched = EVP_CIPHER_fetch(NULL, name, NULL);
     const EVP_CIPHER *cipher = fetched;
