@@ -154,10 +154,36 @@ index a968becdfc..a876495fee 100644
      EVP_MD_CTX_free(ukm_hash);
      return 0;
 diff --git a/openssl/ssl/statem/statem_srvr.c b/openssl/ssl/statem/statem_srvr.c
-index 80d09d76e1..d2c16f621b 100644
+index 80d09d76e1..3ea6e4e911 100644
 --- a/openssl/ssl/statem/statem_srvr.c
 +++ b/openssl/ssl/statem/statem_srvr.c
-@@ -3312,10 +3312,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+@@ -3240,9 +3240,14 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+     int ret = 0;
+     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+ 
+-    /* Get our certificate private key */
++    /*
++     * Get our certificate private key: that of the certificate sent, as a
++     * 256-bit and a 512-bit GOST certificate may both be loaded
++     */
+     alg_a = s->s3.tmp.new_cipher->algorithm_auth;
+-    if (alg_a & SSL_aGOST12) {
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL && (alg_a & SSL_aGOST12)) {
+         /*
+          * New GOST ciphersuites have SSL_aGOST01 bit too
+          */
+@@ -3253,7 +3258,7 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+         if (pk == NULL) {
+             pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+         }
+-    } else if (alg_a & SSL_aGOST01) {
++    } else if (pk == NULL && (alg_a & SSL_aGOST01)) {
+         pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+     }
+ 
+@@ -3312,10 +3317,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
          /* SSLfatal() already called */
          goto err;
      }
@@ -168,8 +194,26 @@ index 80d09d76e1..d2c16f621b 100644
  
      ret = 1;
   err:
+@@ -3352,10 +3353,13 @@ static int tls_process_cke_gost18(SSL_CONNECTION *s, PACKET *pkt)
+         goto err;
+     }
+ 
+-    /* Get our certificate private key */
+-    pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL ?
+-         s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey :
+-         s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
++    /* Get our certificate private key: that of the certificate sent */
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL)
++        pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL
++            ? s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey
++            : s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
+     if (pk == NULL) {
+         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_HANDSHAKE_STATE);
+         goto err;
 diff --git a/openssl/ssl/t1_lib.c b/openssl/ssl/t1_lib.c
-index d53a9d566a..614eb11216 100644
+index 862f7deca6..3999df33bc 100644
 --- a/openssl/ssl/t1_lib.c
 +++ b/openssl/ssl/t1_lib.c
 @@ -2188,7 +2188,7 @@ int ssl_setup_sigalgs(SSL_CTX *ctx)
@@ -208,7 +252,7 @@ index d53a9d566a..614eb11216 100644
          pctx = EVP_PKEY_CTX_new_from_pkey(ctx->libctx, tmpkey, ctx->propq);
          /* If unable to create pctx we assume the sig algorithm is unavailable */
 diff --git a/openssl/util/perl/OpenSSL/paramnames.pm b/openssl/util/perl/OpenSSL/paramnames.pm
-index 0aec3b28d9..c22cb29528 100644
+index b2bc000ac8..8a741fb023 100644
 --- a/openssl/util/perl/OpenSSL/paramnames.pm
 +++ b/openssl/util/perl/OpenSSL/paramnames.pm
 @@ -175,6 +175,8 @@ my %params = (

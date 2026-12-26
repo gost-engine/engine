@@ -28,8 +28,12 @@
  */
 int store_bignum(const BIGNUM *bn, unsigned char *buf, int len)
 {
-    int bytes = BN_num_bytes(bn);
+    int bytes;
 
+    /* a key without its private part */
+    if (bn == NULL)
+        return 0;
+    bytes = BN_num_bytes(bn);
     if (bytes > len)
         return 0;
     memset(buf, 0, len);
@@ -1057,14 +1061,15 @@ int internal_print_gost_ec_pub(BIO *out, const EC_KEY *ec, int indent, int pkey_
     if (!internal_is_gost_pkey_nid(pkey_nid))
         return 0;
 
-    BN_CTX *ctx = BN_CTX_new();
+    BN_CTX *ctx = NULL;
     BIGNUM *X = NULL, *Y = NULL;
     const EC_POINT *pubkey = EC_KEY_get0_public_key(ec);
     const EC_GROUP *group = EC_KEY_get0_group(ec);
     int ret = 0;
 
-    if (!ctx || !pubkey || !group)
-        goto err;
+    /* a key with the parameters only has no public key to print */
+    if (!pubkey || !group || !(ctx = BN_CTX_new()))
+        return 0;
 
     BN_CTX_start(ctx);
     X = BN_CTX_get(ctx);

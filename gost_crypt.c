@@ -1377,12 +1377,9 @@ static int gost_magma_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void *ptr)
         return 1;
 
     case EVP_CTRL_AEAD_SET_IVLEN:
-        if (arg <= 0)
+        /* The nonce is a block: see gost_grasshopper_mgm_ctrl() */
+        if (arg != 8)
             return 0;
-        if ((arg > EVP_MAX_IV_LENGTH) && (arg > mctx->ivlen)) {
-            // TODO: Allocate memory for IV or set error
-            return 0;
-        }
         mctx->ivlen = arg;
         return 1;
 

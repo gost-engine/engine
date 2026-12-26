@@ -13,6 +13,12 @@ This is not a copy of that PR. Differences:
 - the NIDs of the algorithms that only a provider has (set_legacy_nid() in
   crypto/evp) are in pkcs12/openssl-pkcs12-provider-pbe-3.5.patch.
 
+Also (not in openssl#29921): the server decrypts the GOST client key exchange
+with the key of the certificate it sent. OpenSSL takes the 512-bit GOST
+key if one is loaded, whatever certificate was sent, so a server with a
+256-bit and a 512-bit GOST certificate failed the handshakes in which it
+sent the 256-bit one (tls_process_cke_gost, tls_process_cke_gost18).
+
 diff --git a/openssl/crypto/evp/ctrl_params_translate.c b/openssl/crypto/evp/ctrl_params_translate.c
 index 388b5e0bd..06b6ae243 100644
 --- a/openssl/crypto/evp/ctrl_params_translate.c
@@ -166,10 +172,36 @@ index 9080458e6..4aae4acd1 100644
      EVP_MD_CTX_free(ukm_hash);
      return 0;
 diff --git a/openssl/ssl/statem/statem_srvr.c b/openssl/ssl/statem/statem_srvr.c
-index 5917bd445..48e31c05a 100644
+index 5917bd445..246a66df7 100644
 --- a/openssl/ssl/statem/statem_srvr.c
 +++ b/openssl/ssl/statem/statem_srvr.c
-@@ -3368,11 +3368,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+@@ -3295,9 +3295,14 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+     int ret = 0;
+     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+ 
+-    /* Get our certificate private key */
++    /*
++     * Get our certificate private key: that of the certificate sent, as a
++     * 256-bit and a 512-bit GOST certificate may both be loaded
++     */
+     alg_a = s->s3.tmp.new_cipher->algorithm_auth;
+-    if (alg_a & SSL_aGOST12) {
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL && (alg_a & SSL_aGOST12)) {
+         /*
+          * New GOST ciphersuites have SSL_aGOST01 bit too
+          */
+@@ -3308,7 +3313,7 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
+         if (pk == NULL) {
+             pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+         }
+-    } else if (alg_a & SSL_aGOST01) {
++    } else if (pk == NULL && (alg_a & SSL_aGOST01)) {
+         pk = s->cert->pkeys[SSL_PKEY_GOST01].privatekey;
+     }
+ 
+@@ -3368,11 +3373,6 @@ static int tls_process_cke_gost(SSL_CONNECTION *s, PACKET *pkt)
          /* SSLfatal() already called */
          goto err;
      }
@@ -181,6 +213,22 @@ index 5917bd445..48e31c05a 100644
  
      ret = 1;
  err:
+@@ -3409,8 +3409,13 @@ static int tls_process_cke_gost18(SSL_CONNECTION *s, PACKET *pkt)
+         goto err;
+     }
+ 
+-    /* Get our certificate private key */
+-    pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL ? s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey : s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
++    /* Get our certificate private key: that of the certificate sent */
++    if (s->s3.tmp.cert != NULL)
++        pk = s->s3.tmp.cert->privatekey;
++    if (pk == NULL)
++        pk = s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey != NULL
++            ? s->cert->pkeys[SSL_PKEY_GOST12_512].privatekey
++            : s->cert->pkeys[SSL_PKEY_GOST12_256].privatekey;
+     if (pk == NULL) {
+         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_HANDSHAKE_STATE);
+         goto err;
 diff --git a/openssl/ssl/t1_lib.c b/openssl/ssl/t1_lib.c
 index 1c3dcc6b5..2a12c300b 100644
 --- a/openssl/ssl/t1_lib.c

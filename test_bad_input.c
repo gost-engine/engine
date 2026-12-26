@@ -18,6 +18,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/obj_mac.h>
+#include <openssl/pem.h>
 #include <openssl/objects.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -358,6 +359,96 @@ static void test_cipher_params(const char *name)
     }
 }
 
+/* --- the nonce of MGM --- */
+
+/*
+ * The nonce is a block: with a shorter IV length the IV given to the init
+ * was read past its end (16 bytes of a 12-byte IV)
+ */
+static void test_mgm_ivlen(const char *name, int block)
+{
+    static const unsigned char key[32] = { 0 };
+    /* the provider, else the engine */
+    EVP_CIPHER *fetched = EVP_CIPHER_fetch(NULL, name, NULL);
+    const EVP_CIPHER *cipher = fetched;
+    int lens[] = { 1, 12, 0, 32 }, i;
+
+    if (cipher == NULL)
+        cipher = EVP_get_cipherbyname(name);
+    if (cipher == NULL) {
+        ERR_clear_error();
+        return;
+    }
+    printf("IV length, %s\n", name);
+    lens[2] = block == 16 ? 8 : 16;
+    for (i = 0; i < (int)(sizeof(lens) / sizeof(lens[0])); i++) {
+        EVP_CIPHER_CTX *ctx;
+        char what[64];
+
+        T(ctx = EVP_CIPHER_CTX_new());
+        T(EVP_EncryptInit_ex(ctx, cipher, NULL, NULL, NULL) > 0);
+        snprintf(what, sizeof(what), "  %d bytes", lens[i]);
+        check(what, EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, lens[i],
+                                        NULL) > 0, 0);
+        EVP_CIPHER_CTX_free(ctx);
+    }
+    {
+        EVP_CIPHER_CTX *ctx;
+        unsigned char iv[16] = { 0 };
+
+        T(ctx = EVP_CIPHER_CTX_new());
+        T(EVP_EncryptInit_ex(ctx, cipher, NULL, NULL, NULL) > 0);
+        check("  a block", EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                                              block, NULL) > 0
+              && EVP_EncryptInit_ex(ctx, NULL, NULL, key, iv) > 0, 1);
+        EVP_CIPHER_CTX_free(ctx);
+    }
+    EVP_CIPHER_free(fetched);
+}
+
+/* --- keys without a part --- */
+
+/*
+ * A public key has no private key to write, a key of parameters no public
+ * key to print: an error or nothing, but not a crash.
+ */
+static void test_partial_keys(const char *alg, const char *paramset,
+                              const char *params_pem)
+{
+    EVP_PKEY *pkey = keygen(alg, paramset), *pub, *params;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    BIO *bio, *null;
+    int len;
+
+    printf("Keys without a part, %s\n", alg);
+    T((len = i2d_PUBKEY(pkey, &der)) > 0);
+    p = der;
+    T(pub = d2i_PUBKEY(NULL, &p, len));
+    OPENSSL_free(der);
+    der = NULL;
+    check("  private key of a public key", i2d_PrivateKey(pub, &der) > 0, 0);
+    OPENSSL_free(der);
+
+    T(bio = BIO_new_mem_buf(params_pem, -1));
+    T(null = BIO_new(BIO_s_null()));
+    params = PEM_read_bio_Parameters(bio, NULL);
+    if (params != NULL) {
+        /* the result is not checked: the parameters may be printed */
+        printf("  public key of parameters: printed %d\n",
+               EVP_PKEY_print_public(null, params, 0, NULL));
+        ERR_clear_error();
+    } else {
+        printf("  parameters: not read\n");
+        ERR_clear_error();
+    }
+    EVP_PKEY_free(params);
+    BIO_free(null);
+    BIO_free(bio);
+    EVP_PKEY_free(pub);
+    EVP_PKEY_free(pkey);
+}
+
 int main(void)
 {
     T(OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CONFIG, NULL));
@@ -371,6 +462,16 @@ int main(void)
     test_cipher_params(SN_id_Gost28147_89);
     test_cipher_params(SN_magma_ctr_acpkm);
     test_cipher_params(SN_kuznyechik_ctr_acpkm);
+    test_mgm_ivlen("kuznyechik-mgm", 16);
+    test_mgm_ivlen("magma-mgm", 8);
+    test_partial_keys("gost2012_256", "TCA",
+                      "-----BEGIN GOST2012_256 PARAMETERS-----\n"
+                      "BgkqhQMHAQIBAQE=\n"
+                      "-----END GOST2012_256 PARAMETERS-----\n");
+    test_partial_keys("gost2012_512", "A",
+                      "-----BEGIN GOST2012_512 PARAMETERS-----\n"
+                      "BgkqhQMHAQIBAgE=\n"
+                      "-----END GOST2012_512 PARAMETERS-----\n");
     if (errors != 0)
         fprintf(stderr, "%d wrong results\n", errors);
     return errors != 0;

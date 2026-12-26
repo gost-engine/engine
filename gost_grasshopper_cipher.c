@@ -1198,12 +1198,12 @@ static int gost_grasshopper_mgm_ctrl(GOST_cipher_ctx *c, int type, int arg, void
         return 1;
 
     case EVP_CTRL_AEAD_SET_IVLEN:
-        if (arg <= 0)
+        /*
+         * The nonce of MGM is a block (RFC 9058), and gost_mgm128_setiv()
+         * takes a block of the IV: a shorter IV would be read past its end
+         */
+        if (arg != GRASSHOPPER_BLOCK_SIZE)
             return 0;
-        if ((arg > EVP_MAX_IV_LENGTH) && (arg > mctx->ivlen)) {
-            // TODO: Allocate memory for IV or set error
-            return 0;
-        }
         mctx->ivlen = arg;
         return 1;
 
