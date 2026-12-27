@@ -53,6 +53,12 @@ default and selected at run time by the features of the CPU:
 
     $ cmake -DGOST_ENABLE_AVX2=ON -DGOST_ENABLE_AVX512=ON ..
 
+On RISC-V the RVV 1.0 and Zbc code is built with `-DGOST_ENABLE_RVV=ON
+-DGOST_ENABLE_ZBC=ON` (`-DGOST_RVV_LMUL=2`: register groups of two; the
+vector MGM code with Zvbc and Zvkg is part of `GOST_ENABLE_RVV`), and
+`-DGOST_ENABLE_ZBB=ON` adds the table code built with Zba and Zbb for CPUs
+without V.
+
 See [arch/README.md](arch/README.md) for the details and the
 `GOST_CPUCAP` environment variable.
 

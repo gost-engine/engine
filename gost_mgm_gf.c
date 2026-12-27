@@ -149,6 +149,8 @@ const GOST_MGM_GF_HW *gost_mgm_gf_hw(void)
         hw = gost_mgm_gf_hw_x86_64();
 #elif defined(GOST_HW_AARCH64)
         hw = gost_mgm_gf_hw_aarch64();
+#elif defined(GOST_HW_RISCV64)
+        hw = gost_mgm_gf_hw_riscv64();
 #else
         hw = NULL;
 #endif

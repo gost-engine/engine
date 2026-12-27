@@ -49,6 +49,20 @@
 # define GOST_CPUCAP_ARM_SVE2        (1U << 3)
 # define GOST_CPUCAP_ARM_SVE2_PMULL  (1U << 4)
 
+/*
+ * RISC-V (arch/riscv64/), from the HWCAP bits and the riscv_hwprobe system
+ * call of the kernel (or /proc/cpuinfo): the vector extension V (RVV 1.0),
+ * the scalar carry-less multiplication Zbc, the bit manipulation Zba and
+ * Zbb (both), the vector carry-less multiplication Zvbc and the vector
+ * GHASH multiplication Zvkg (with the vector bit manipulation Zvkb, part of
+ * Zvbb); the vector ones only with V
+ */
+# define GOST_CPUCAP_RISCV_V         (1U << 0)
+# define GOST_CPUCAP_RISCV_ZBC       (1U << 1)
+# define GOST_CPUCAP_RISCV_ZBB       (1U << 2)
+# define GOST_CPUCAP_RISCV_ZVBC      (1U << 3)
+# define GOST_CPUCAP_RISCV_ZVKG      (1U << 4)
+
 /* set in gost_cpucap_value once it holds the features */
 # define GOST_CPUCAP_INIT            (1U << 31)
 
@@ -94,6 +108,9 @@ GOST_INTERNAL unsigned int gost_cpucap_x86_64(void);
 # endif
 # if defined(GOST_HW_AARCH64)
 GOST_INTERNAL unsigned int gost_cpucap_aarch64(void);
+# endif
+# if defined(GOST_HW_RISCV64)
+GOST_INTERNAL unsigned int gost_cpucap_riscv64(void);
 # endif
 
 #endif
