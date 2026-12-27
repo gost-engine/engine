@@ -137,9 +137,52 @@ void grasshopper_set_decrypt_key(grasshopper_round_keys_t* subkeys, const grassh
     grasshopper_zero128(&buffer);
 }
 
+/*
+ * The rounds of the tables work on an aligned copy of the block; the round
+ * keys and the table entries are aligned too.
+ */
+static GRASSHOPPER_INLINE void grasshopper_xor_key(grasshopper_w128_t* x, const grasshopper_w128_t* k) {
+    x->q[0] ^= k->q[0];
+    x->q[1] ^= k->q[1];
+}
+
+// x = the XOR of array[i][byte i of x], i = 0..15
+static GRASSHOPPER_INLINE void grasshopper_lookup128(grasshopper_w128_t* x, const grasshopper_w128_t array[][256]) {
+    uint64_t r0 = 0, r1 = 0;
+    int i;
+
+    for (i = 0; i < GRASSHOPPER_MAX_BIT_PARTS; i++) {
+        const grasshopper_w128_t* a = &array[i][x->b[i]];
+
+        r0 ^= a->q[0];
+        r1 ^= a->q[1];
+    }
+    x->q[0] = r0;
+    x->q[1] = r1;
+}
+
+/*
+ * n rounds of the tables: x = array[x], then the round key k added; k + step
+ * in the next round. The one call of grasshopper_lookup128(), so that
+ * compilers inline it, with the addresses of the 16 rows of array computed
+ * once for the n rounds.
+ */
+static void grasshopper_rounds128(grasshopper_w128_t* x, const grasshopper_w128_t* k, int step, int n,
+                                  const grasshopper_w128_t array[][256]) {
+    grasshopper_w128_t t = *x;  // not aliased by k: kept in registers
+    int i;
+
+    for (i = 0; i < n; i++) {
+        grasshopper_lookup128(&t, array);
+        grasshopper_xor_key(&t, k);
+        k += step;
+    }
+    *x = t;
+}
+
 void grasshopper_encrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* source,
                                grasshopper_w128_t* target, grasshopper_w128_t* buffer) {
-    int i;
+    grasshopper_w128_t x;
     const GRASSHOPPER_HW* hw = grasshopper_hw();
 
     // constant time, and faster than the tables
@@ -148,19 +191,17 @@ void grasshopper_encrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w1
         return;
     }
 
-    grasshopper_copy128(target, source);
+    (void)buffer;
+    memcpy(&x, (const uint8_t*)source, sizeof(x));
 
-    for (i = 0; i < 9; i++) {
-        grasshopper_append128(target, &subkeys->k[i]);
-        grasshopper_append128multi(buffer, target, grasshopper_pil_enc128);
-    }
-
-    grasshopper_append128(target, &subkeys->k[9]);
+    grasshopper_xor_key(&x, &subkeys->k[0]);
+    grasshopper_rounds128(&x, &subkeys->k[1], 1, 9, grasshopper_pil_enc128);
+    memcpy((uint8_t*)target, &x, sizeof(x));
 }
 
 void grasshopper_decrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w128_t* source,
                                grasshopper_w128_t* target, grasshopper_w128_t* buffer) {
-    int i;
+    grasshopper_w128_t x;
     const GRASSHOPPER_HW* hw = grasshopper_hw();
 
     // constant time, and faster than the tables
@@ -169,18 +210,14 @@ void grasshopper_decrypt_block(grasshopper_round_keys_t* subkeys, grasshopper_w1
         return;
     }
 
-    grasshopper_copy128(target, source);
+    (void)buffer;
+    memcpy(&x, (const uint8_t*)source, sizeof(x));
 
-    grasshopper_append128multi(buffer, target, grasshopper_l_dec128);
-
-    for (i = 9; i > 1; i--) {
-        grasshopper_append128(target, &subkeys->k[i]);
-        grasshopper_append128multi(buffer, target, grasshopper_pil_dec128);
-    }
-
-    grasshopper_append128(target, &subkeys->k[1]);
-    grasshopper_convert128(target, grasshopper_pi_inv);
-    grasshopper_append128(target, &subkeys->k[0]);
+    grasshopper_rounds128(&x, &subkeys->k[9], -1, 1, grasshopper_l_dec128);
+    grasshopper_rounds128(&x, &subkeys->k[8], -1, 8, grasshopper_pil_dec128);
+    grasshopper_convert128(&x, grasshopper_pi_inv);
+    grasshopper_xor_key(&x, &subkeys->k[0]);
+    memcpy((uint8_t*)target, &x, sizeof(x));
 }
 
 #if defined(__cplusplus)
