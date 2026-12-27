@@ -54,7 +54,7 @@
 #define cDBLUE	"\033[0;34m"
 #define cMAGENT "\033[1;35m"
 #define cNORM	"\033[m"
-#define TEST_ASSERT(e) {if ((test = (e))) \
+#define TEST_ASSERT(e) {test = (e); if (test) \
 		 printf(cRED "  Test FAILED" cNORM "\n"); \
 	     else \
 		 printf(cGREEN "  Test passed" cNORM "\n");}

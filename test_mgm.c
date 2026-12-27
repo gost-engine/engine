@@ -32,7 +32,7 @@
     } \
 })
 
-#define TEST_ASSERT(e) {if ((test = (e))) \
+#define TEST_ASSERT(e) {test = (e); if (test) \
 		 printf("Test FAILED\n"); \
 	     else \
 		 printf("Test passed\n");}
