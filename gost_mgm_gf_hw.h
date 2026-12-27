@@ -19,6 +19,8 @@ typedef struct gost_mgm_gf_hw_st {
      * d ^= h[0] * x[0] + ... + h[blocks - 1] * x[blocks - 1] before the
      * reduction: 16-byte elements (d[3]:d[2]:d[1]:d[0]) and 8-byte elements
      * (d[1]:d[0]), the same as gost_mgm_sum128_ct() and gost_mgm_sum64_ct()
+     * or congruent to it modulo the polynomial (gost_mgm_gf_sum() reduces
+     * the sum, a function may add reduced products)
      */
     void (*sum128) (uint64_t *d, const unsigned char *h,
                     const unsigned char *x, size_t blocks);
@@ -35,6 +37,9 @@ GOST_INTERNAL const GOST_MGM_GF_HW *gost_mgm_gf_hw_x86_64(void);
 # endif
 # if defined(GOST_HW_AARCH64)
 GOST_INTERNAL const GOST_MGM_GF_HW *gost_mgm_gf_hw_aarch64(void);
+# endif
+# if defined(GOST_HW_RISCV64)
+GOST_INTERNAL const GOST_MGM_GF_HW *gost_mgm_gf_hw_riscv64(void);
 # endif
 
 #endif

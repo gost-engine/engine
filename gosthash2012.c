@@ -178,6 +178,8 @@ const GOSTHASH2012_HW *gosthash2012_hw(void)
     if (hw == &gosthash2012_hw_unset) {
 #if defined(GOST_HW_X86_64)
         hw = gosthash2012_hw_x86_64();
+#elif defined(GOST_HW_RISCV64)
+        hw = gosthash2012_hw_riscv64();
 #else
         hw = NULL;
 #endif
@@ -207,12 +209,15 @@ static GOST_SIMD_WIPE void g2(union uint512_u *h0, const union uint512_u * RESTR
 {
     const GOSTHASH2012_HW *hw = gosthash2012_hw();
 
-    if (hw != NULL) {
+    if (hw != NULL && hw->g2 != NULL) {
         hw->g2(h0, N0, m0, h1, N1, m1);
-        return;
+    } else if (hw != NULL) {
+        hw->g(h0, N0, m0);
+        hw->g(h1, N1, m1);
+    } else {
+        g_tables(h0, N0, m0);
+        g_tables(h1, N1, m1);
     }
-    g_tables(h0, N0, m0);
-    g_tables(h1, N1, m1);
 }
 
 /* g() of four independent states */
@@ -235,8 +240,8 @@ int gost2012_hash_ways(void)
 {
     const GOSTHASH2012_HW *hw = gosthash2012_hw();
 
-    /* the table code computes the compressions one after another */
-    if (hw == NULL)
+    /* without g2(), the compressions are computed one after another */
+    if (hw == NULL || hw->g2 == NULL)
         return 1;
     return hw->g4 != NULL ? 4 : 2;
 }

@@ -96,6 +96,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"
    AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   include(arch/aarch64/aarch64.cmake)
 endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64$"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  include(arch/riscv64/riscv64.cmake)
+endif()
 
 # the architecture-specific files include the generic headers
 set_property(SOURCE ${GOST_ARCH_CPUCAP_FILES} ${GOST_ARCH_89_FILES}

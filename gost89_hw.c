@@ -22,6 +22,8 @@ const GOST89_HW *gost89_hw(void)
         hw = gost89_hw_x86_64();
 #elif defined(GOST_HW_AARCH64)
         hw = gost89_hw_aarch64();
+#elif defined(GOST_HW_RISCV64)
+        hw = gost89_hw_riscv64();
 #else
         hw = NULL;
 #endif

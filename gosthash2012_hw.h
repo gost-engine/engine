@@ -22,7 +22,7 @@ typedef struct gosthash2012_hw_st {
     /* the compression function g_N(h, m) */
     void (*g) (union uint512_u *h, const union uint512_u *N,
                const union uint512_u *m);
-    /* g() of two independent states */
+    /* g() of two independent states, NULL if not faster than g() twice */
     void (*g2) (union uint512_u *h0, const union uint512_u *N0,
                 const union uint512_u *m0, union uint512_u *h1,
                 const union uint512_u *N1, const union uint512_u *m1);
@@ -37,6 +37,9 @@ GOST_INTERNAL const GOSTHASH2012_HW *gosthash2012_hw(void);
 /* Implementations, see gost_cpucap.h */
 # if defined(GOST_HW_X86_64)
 GOST_INTERNAL const GOSTHASH2012_HW *gosthash2012_hw_x86_64(void);
+# endif
+# if defined(GOST_HW_RISCV64)
+GOST_INTERNAL const GOSTHASH2012_HW *gosthash2012_hw_riscv64(void);
 # endif
 
 #endif                          /* GOSTHASH2012_HW_H */

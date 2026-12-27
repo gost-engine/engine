@@ -73,5 +73,8 @@ GOST_INTERNAL const GOST89_HW *gost89_hw_x86_64(void);
 # if defined(GOST_HW_AARCH64)
 GOST_INTERNAL const GOST89_HW *gost89_hw_aarch64(void);
 # endif
+# if defined(GOST_HW_RISCV64)
+GOST_INTERNAL const GOST89_HW *gost89_hw_riscv64(void);
+# endif
 
 #endif
