@@ -128,7 +128,11 @@ static int test_rfc7836_wrap(void)
     int ret = 0;
 
     gost_init(&ctx, &Gost28147_TC26ParamSetZ);
-    gost_key(&ctx, kek);
+    if (!gost_key(&ctx, kek)) {
+        printf("RFC 7836 B.11: no key mask: FAILED\n");
+        gost_destroy(&ctx);
+        return 1;
+    }
     gost_enc(&ctx, key, enc, 4);
     gost_mac_iv(&ctx, 32, seed, key, 32, mac);
     ret |= expect_eq("RFC 7836 B.11 CEK_ENC", enc, cek_enc, sizeof(cek_enc));

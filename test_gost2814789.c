@@ -1321,7 +1321,12 @@ int main(int argc, char *argv[])
 		pSubst = &Gost28147_CryptoProParamSetD;
 	    }
 	    gost_init(&ctx, pSubst);
-	    gost_key(&ctx, tcs[t].bRawKey);
+	    if(!gost_key(&ctx, tcs[t].bRawKey)) {
+		fflush(NULL);
+		fprintf(stderr, "\nInternal test t=%d: no key mask.\n", t);
+		gost_destroy(&ctx);
+		return 14;
+	    }
 	    switch(tcs[t].gMode) {
 	    case G89_ECB:
 		gost_enc(&ctx, tcs[t].bIn, bTest,
