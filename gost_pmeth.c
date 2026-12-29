@@ -795,7 +795,10 @@ static int pkey_gost_mac_keygen_base(EVP_PKEY_CTX *ctx,
     memcpy(keydata->key, data->key, 32);
     keydata->mac_param_nid = data->mac_param_nid;
     keydata->mac_size = data->mac_size;
-    EVP_PKEY_assign(pkey, mac_nid, keydata);
+    if (!EVP_PKEY_assign(pkey, mac_nid, keydata)) {
+        OPENSSL_clear_free(keydata, sizeof(*keydata));
+        return 0;
+    }
     return 1;
 }
 

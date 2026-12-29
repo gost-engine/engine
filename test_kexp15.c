@@ -141,6 +141,13 @@ static void test_cipher(const struct test *t)
           && EVP_CIPHER_get_iv_length(ciph) == t->ivlen
           && EVP_CIPHER_get_mode(ciph) == EVP_CIPH_WRAP_MODE,
           t->name, "key 64, IV half of the block, wrap mode");
+    /* the tests below change and add a byte to a copy of the exported key */
+    check(t->explen > 0 && t->explen < (int)sizeof(bad), t->name,
+          "the exported key fits the buffers");
+    if (t->explen <= 0 || t->explen >= (int)sizeof(bad)) {
+        EVP_CIPHER_free(fetched);
+        return;
+    }
 
     for (piece = 0; piece <= 7; piece += 7) {
         const char *how = piece ? " (in pieces)" : "";

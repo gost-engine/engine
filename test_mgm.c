@@ -11,6 +11,7 @@
  */
 
 #include <openssl/engine.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <openssl/provider.h>
@@ -25,12 +26,12 @@
 # include <alloca.h>
 #endif
 
-#define T(e) ({ \
-    if (!(e)) {\
-	ERR_print_errors_fp(stderr);\
-	OpenSSLDie(__FILE__, __LINE__, #e);\
+#define T(e) do { \
+    if (!(e)) { \
+        ERR_print_errors_fp(stderr); \
+        OpenSSLDie(__FILE__, __LINE__, #e); \
     } \
-})
+} while (0)
 
 #define TEST_ASSERT(e) {test = (e); if (test) \
 		 printf("Test FAILED\n"); \
@@ -319,9 +320,9 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
 
     // test encrypt
     EVP_CIPHER_CTX_init(ctx);
-    EVP_EncryptInit_ex(ctx, ciph, NULL, NULL, NULL);                    // Set cipher type and mode
-    EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, nlen, NULL);      // Set IV length
-    EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce);                    // Initialise key and IV
+    T(EVP_EncryptInit_ex(ctx, ciph, NULL, NULL, NULL));                 // Set cipher type and mode
+    T(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, nlen, NULL));   // Set IV length
+    T(EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce));                 // Initialise key and IV
 
     if (seqnum && tlstree_mode) {
         OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
@@ -331,25 +332,25 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     if (!small) {
         // test big chunks
         if (alen > 0)
-            EVP_EncryptUpdate(ctx, NULL, &outlen1, aad, alen);          // Zero or more calls to specify any AAD
+            T(EVP_EncryptUpdate(ctx, NULL, &outlen1, aad, alen));       // Zero or more calls to specify any AAD
         if (plen > 0)
-            EVP_EncryptUpdate(ctx, c, &outlen2, ptext, plen);           // Encrypt plaintext
+            T(EVP_EncryptUpdate(ctx, c, &outlen2, ptext, plen));        // Encrypt plaintext
     } else {
         // test small chunks
         outlen1 = outlen2 = 0;
         unsigned char *p;
         for (i = 0; i < alen; i++) {
-            EVP_EncryptUpdate(ctx, NULL, &tmplen, aad + i, 1);
+            T(EVP_EncryptUpdate(ctx, NULL, &tmplen, aad + i, 1));
             outlen1 += tmplen;
         }
         for (i = 0, p = c; i < plen; i++) {
-            EVP_EncryptUpdate(ctx, p, &tmplen, ptext + i, 1);
+            T(EVP_EncryptUpdate(ctx, p, &tmplen, ptext + i, 1));
             p += tmplen;
             outlen2 += tmplen;
         }
     }
-    EVP_EncryptFinal_ex(ctx, c, &tmplen);
-    EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, tag_len, t);
+    T(EVP_EncryptFinal_ex(ctx, c, &tmplen));
+    T(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, tag_len, t));
     EVP_CIPHER_CTX_cleanup(ctx);
 
     TEST_ASSERT(outlen1 != alen || outlen2 != plen ||
@@ -361,9 +362,9 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     // test decrtypt
     printf("Decryption test %s [%s]: ", name, small ? "small chunks" : "big chunks");
     EVP_CIPHER_CTX_init(ctx);
-    EVP_DecryptInit_ex(ctx, ciph, NULL, NULL, NULL);
-    EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, nlen, NULL);
-    EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce);
+    T(EVP_DecryptInit_ex(ctx, ciph, NULL, NULL, NULL));
+    T(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, nlen, NULL));
+    T(EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce));
 
     if (seqnum && tlstree_mode) {
         OPENSSL_assert(set_tlstree(ctx, tlstree_mode, seqnum));
@@ -374,24 +375,24 @@ static int test_block(const EVP_CIPHER *ciph, const char *name, const unsigned c
     if (!small) {
         // test big chunks
         if (alen > 0)
-            EVP_DecryptUpdate(ctx, NULL, &outlen1, aad, alen);
+            T(EVP_DecryptUpdate(ctx, NULL, &outlen1, aad, alen));
         if (plen > 0)
-            EVP_DecryptUpdate(ctx, c, &outlen2, exp_ctext, plen);
+            T(EVP_DecryptUpdate(ctx, c, &outlen2, exp_ctext, plen));
     } else {
         // test small chunks
         outlen1 = outlen2 = 0;
         unsigned char *p;
         for (i = 0; i < alen; i++) {
-            EVP_DecryptUpdate(ctx, NULL, &tmplen, aad + i, 1);
+            T(EVP_DecryptUpdate(ctx, NULL, &tmplen, aad + i, 1));
             outlen1 += tmplen;
         }
         for (i = 0, p = c; i < plen; i++) {
-            EVP_DecryptUpdate(ctx, p, &tmplen, exp_ctext + i, 1);
+            T(EVP_DecryptUpdate(ctx, p, &tmplen, exp_ctext + i, 1));
             p += tmplen;
             outlen2 += tmplen;
         }
     }
-    EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, tag_len, (void *)exp_tag);
+    T(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, tag_len, (void *)exp_tag));
     rv = EVP_DecryptFinal_ex(ctx, c, &tmplen);
     EVP_CIPHER_CTX_cleanup(ctx);
     EVP_CIPHER_CTX_free(ctx);

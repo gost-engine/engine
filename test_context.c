@@ -171,7 +171,7 @@ static int test_pieces_cipher(const char *name, int enc)
     unsigned char K[32] = {1}, iv[16] = {1};
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *type;
-    int i, n, outlen, total = 0, pos = 0, test = 0;
+    int i, n, outlen, tmplen, total = 0, pos = 0, test = 0;
 
     ERR_set_mark();
     T((type = (EVP_CIPHER *)EVP_get_cipherbyname(name))
@@ -187,7 +187,8 @@ static int test_pieces_cipher(const char *name, int enc)
     T(EVP_CIPHER_CTX_set_padding(ctx, 0));
     T(EVP_CipherUpdate(ctx, b, &outlen, in, SIZE));
     T(outlen == SIZE);
-    T(EVP_CipherFinal_ex(ctx, b + outlen, &outlen));
+    T(EVP_CipherFinal_ex(ctx, b + outlen, &tmplen));
+    T(tmplen == 0);
     EVP_CIPHER_CTX_free(ctx);
 
     T(ctx = EVP_CIPHER_CTX_new());
@@ -200,8 +201,8 @@ static int test_pieces_cipher(const char *name, int enc)
 	T(EVP_CipherUpdate(ctx, c + total, &outlen, in + pos, n));
 	total += outlen;
     }
-    T(EVP_CipherFinal_ex(ctx, c + total, &outlen));
-    total += outlen;
+    T(EVP_CipherFinal_ex(ctx, c + total, &tmplen));
+    total += tmplen;
     EVP_CIPHER_CTX_free(ctx);
     EVP_CIPHER_free(type);
     TEST_ASSERT(total != SIZE || memcmp(c, b, SIZE));
