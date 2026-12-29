@@ -908,8 +908,12 @@ void cryptopro_key_meshing(gost_ctx * ctx, unsigned char *iv)
     /* Set static keymeshing key */
     /* "Decrypt" key with keymeshing key */
     gost_dec(ctx, CryptoProKeyMeshingKey, newkey, 4);
-    /* set new key */
-    gost_key(ctx, newkey);
+    /*
+     * Set the new key. Without random bytes for a new mask, gost_key() keeps
+     * the previous (random) mask and the key is still right, so the message
+     * goes on (see gost89.h).
+     */
+    (void)gost_key(ctx, newkey);
     OPENSSL_cleanse(newkey, sizeof(newkey));
     /* Encrypt iv with new key */
     if (iv != NULL ) {
